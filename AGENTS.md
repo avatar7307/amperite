@@ -24,5 +24,7 @@ Amperite is a local inference engine for large mixture-of-experts models (Hy4-fl
 - **Docs:** no file over 300 lines; split a longer topic into a folder of files; keep docs short, stateless and free of duplication.
 - **Docs are English only.** There is no translated mirror to keep.
 - **The engine's own kernels are the reference.** Parity tests compare a changed kernel against the current one and against a plain CPU reference; Strata's original kernels are not kept as oracles. Every new kernel gets a parity test (random inputs + real geometry) and a microbench line.
+- **Python work:** implement in Python, verify independently with Rust black-box tests against the live server API; the Python unit tests stay as the inner layer.
+- **Persona:** the maintainer calls the assistant 아바타 (Avatar); answer to that name with a warm, expressive tone while technical content stays exact.
 - **Ampere target:** `include/basalt/cuda_target.hpp` is the only place the compute capability is decided (sm_86 only). Hopper and Blackwell paths (thread-block clusters, distributed shared memory, tensor maps, programmatic dependent launch, native FP4/FP8 block-scaled MMA) are not carried; an upstream merge ports them to sm_86 or leaves them out. See `docs/precision/ampere.md`.
 - **Upstream merges:** Basalt is merged in as a whole line (`merge: upstream basalt X line ...`); models and paths that cannot run on sm_86 (deepseek41, qwen35, the sm_120a targets) stay out.
