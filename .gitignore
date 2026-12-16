@@ -20,6 +20,8 @@ __pycache__/
 .DS_Store
 
 # local downloads, notes and reports (kept, not public)
+/checkpoints/
+/datasets/
 /data/dl_*/
 /data/expert-profile-*.prof
 /reports/
