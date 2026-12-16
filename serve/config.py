@@ -26,7 +26,9 @@ ENTRY_OPTIONS = frozenset({"model", "alias"})
 MODEL_OPTIONS = frozenset({
     "gpu", "gpu-mode", "gpu-share", "vision", "vision-exe", "media-cache", "max-running", "kv-pool", "chat-template", "idle-sleep", "idle-unload", "min-free-vram-mib", "fit-max-tokens",
     "grammar", "reasoning-effort", "reasoning-budget-tokens", "thinking-loop-tokens", "thinking-max-codeblocks", "answer-room", "temperature", "top-p", "top-k", "min-p",
-    "presence-penalty", "frequency-penalty", "repetition-penalty", "penalty-last-n", "seed", "video-max-tokens"})
+    "presence-penalty", "frequency-penalty", "repetition-penalty", "penalty-last-n", "seed", "video-max-tokens",
+    "nothink-temperature", "nothink-top-p", "nothink-top-k", "nothink-min-p", "nothink-presence-penalty",
+    "nothink-frequency-penalty", "nothink-repetition-penalty", "nothink-penalty-last-n", "nothink-seed"})
 GRAMMAR_DEFAULT = True                      # the `grammar` option when neither the file nor the command line sets it
 
 
@@ -299,6 +301,8 @@ def parse_settings(ap: argparse.ArgumentParser, cli: list[str], server_argv=(), 
     a.skipped = []
     a.sampling_launch = {k: getattr(a, k) for k in SAMPLING_KEYS if getattr(a, k) is not None}
     a.sampling_cli = {k for k in a.sampling_launch if getattr(a_cli, k) is not None}
+    a.nothink_sampling_launch = {k: getattr(a, "nothink_" + k) for k in NOTHINK_SAMPLING_KEYS
+                                 if getattr(a, "nothink_" + k) is not None}
     a.pricing_cli = set()
     for flag, attr in (("--cost-in", "cost_in"), ("--cost-out", "cost_out"),
                        ("--cost-cache-write", "cost_cache_write"), ("--cost-cache-hit", "cost_cache_hit")):
@@ -437,6 +441,10 @@ SAMPLING_KEYS = {
     "thinking_temperature": (float, lambda v: _num(v) and v >= 0,
                             "a number >= 0 (the thinking block's temperature; temperature applies after </think>)"),
 }
+# a request that runs without thinking takes a second set of defaults over the model file's, field by field:
+# the --nothink-* launch options mirror the model entry's sampling keys (these are their field names)
+NOTHINK_SAMPLING_KEYS = ("temperature", "top_p", "top_k", "min_p", "presence_penalty",
+                         "frequency_penalty", "repetition_penalty", "penalty_last_n", "seed")
 # the samplers --more-samplers on lets a request set (off: a request that switches one on is refused); the value
 # that switches each one on
 MORE_SAMPLERS = {
@@ -720,7 +728,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="put the model to sleep after this many seconds without requests: its VRAM is freed, its RAM "
                          "copy, conversations and learned expert placement stay, and the next request wakes it in a few "
                          "seconds (Linux; the driver suspends the engine's GPU state)")
-    for key, text in (
+    flags = (
             ("temperature", "0 = greedy; higher is more random"),
             ("top-p", "nucleus cutoff, 0 < value <= 1 (1 = off)"),
             ("top-k", "keep the K likeliest tokens (0 = off: every token)"),
@@ -740,9 +748,15 @@ def build_parser() -> argparse.ArgumentParser:
             ("dynatemp-exponent", "dynamic temperature entropy exponent >= 0"),
             ("smoothing-factor", "koboldcpp smoothing strength >= 0 (0 = off)"),
             ("smoothing-curve", "koboldcpp smoothing curve (a number)"),
-            ("thinking-temperature", "the thinking block's temperature; temperature applies after </think>")):
+            ("thinking-temperature", "the thinking block's temperature; temperature applies after </think>"))
+    for key, text in flags:
         ap.add_argument(f"--{key}", type=sampling_option(key.replace("-", "_")), metavar="N", default=None,
                         help=f"default {key.replace('-', '_')} for requests that leave it out, over the model file's: {text}")
+    for key, text in flags:
+        if key.replace("-", "_") in NOTHINK_SAMPLING_KEYS:
+            ap.add_argument(f"--nothink-{key}", type=sampling_option(key.replace("-", "_")), metavar="N", default=None,
+                            help=f"default {key.replace('-', '_')} for requests that run without thinking and leave "
+                                 f"it out, over the defaults above: {text}")
     ap.add_argument("--min-free-vram-mib", type=int, default=None,
                     help="load an unloaded model only when this much VRAM is free, else answer 503")
     ap.add_argument("--reasoning-effort", type=str.lower, choices=("none", "low", "medium", "high", "xhigh", "max"),

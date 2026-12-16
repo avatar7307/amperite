@@ -66,7 +66,9 @@ The prompt is tokenized segment by segment, as the model's tokenizer reads the e
 parser reads them: only the control tokens `</think>`, `<tool_call>` and `</tool_call>` end the thinking or open and
 close a call, so the same characters written as ordinary text (prose about tool calling) stay text. Generation stops on
 both `<|im_end|>` and `<|endoftext|>`. Sampling defaults are the checkpoint's `generation_config.json` (temperature
-1.0, top-p 0.95, top-k 20); request fields win.
+1.0, top-p 0.95, top-k 20); request fields win. A request that turns thinking off takes the `nothink-*` defaults over
+those ([sampling](../configuration/sampling.md#non-thinking-defaults)); Qwen recommends temperature 0.7, top-p 0.80
+and presence penalty 1.5 there.
 
 ## Images and video
 

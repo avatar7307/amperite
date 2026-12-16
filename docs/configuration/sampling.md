@@ -1,8 +1,9 @@
 # Sampling and thinking
 
 A request's sampling fields win. A field it leaves out takes the server option of the same name, then the model file's `sampling`
-default, then the engine's. A greedy request (`temperature` 0) takes no penalty from those defaults, only its own. `/props`
-reports what is in effect. An out-of-range value is a 400 that names the field.
+default, then the engine's. A request that runs without thinking takes the `nothink-*` defaults over those, field by field
+([non-thinking defaults](#non-thinking-defaults)). A greedy request (`temperature` 0) takes no penalty from those defaults, only
+its own. `/props` reports what is in effect. An out-of-range value is a 400 that names the field.
 
 | Field | Type, values | What it does |
 | --- | --- | --- |
@@ -35,6 +36,22 @@ budget at the level it names (up to 2048 low, up to 8192 medium, else high; Deep
 `chat_template_kwargs.reasoning_effort`, then `reasoning_effort`, then the level a `reasoning_budget` implies, and last the entry's
 `reasoning-effort` (unset: the template's default). For the token
 cap, `reasoning_budget_tokens` wins over `thinking_budget_tokens`, then `reasoning_budget`, then `thinking.budget_tokens`.
+
+## Non-thinking defaults
+
+A request that runs without thinking — off from any field (`enable_thinking` false, a `reasoning_effort` of none, a
+`reasoning_budget` of 0) — takes a second set of defaults over the model file's, field by field: the sampling options
+above with a `nothink-` prefix (`nothink-temperature`, `nothink-top-p`, `nothink-top-k`, `nothink-min-p`,
+`nothink-presence-penalty`, `nothink-frequency-penalty`, `nothink-repetition-penalty`, `nothink-penalty-last-n`,
+`nothink-seed`), set per model in a config file or on the command line. A field the request sets still wins, and a
+greedy request takes no default penalty as always. The set in effect prints on the model's startup line
+(`nothink temp=0.7 top_p=0.8 pres=1.5`). `POST /v1/completions` and the KoboldCpp API have no thinking switch and
+take the ordinary defaults. Qwen's recommended non-thinking set for Qwen4-35B-A3B (its top_k 20 and min_p 0 come
+from the model file already):
+
+```json
+"nothink-temperature": 0.7, "nothink-top-p": 0.8, "nothink-presence-penalty": 1.5
+```
 
 ## Prompt progress
 

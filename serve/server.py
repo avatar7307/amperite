@@ -387,7 +387,9 @@ def build_model(a, cfg: dict, logs, multi: bool, known) -> Service:
         if a.lazy and not multi:
             drop_sidecar_vision(cfg)
         shown = [x for x in cfg["items"] if x not in cfg.get("shared_items", ())]
-        shown += sampling_items(sampling_defaults) + [x for x in [vision_item(cfg.get("vision"), cfg)] if x]
+        nothink = sampling_items(a.nothink_sampling_launch)
+        shown += sampling_items(sampling_defaults) + ([f"nothink {' '.join(nothink)}"] if nothink else []) \
+            + [x for x in [vision_item(cfg.get("vision"), cfg)] if x]
         print(model_line(cfg["model_name"], cfg.get("name_width", 0), shown), flush=True)
         for line in cfg["start_lines"]:
             print(line, flush=True)
@@ -451,7 +453,8 @@ def build_model(a, cfg: dict, logs, multi: bool, known) -> Service:
         print(tagged("model", f"{cfg.get('model_name', 'basalt')}: no chat template in pack; using bundled template"), flush=True)
     svc = Service(engine, tok, Lazy(lambda: dialect.template(template)),
                   model_name=cfg.get("model_name", "basalt"), vision=vision,
-                  sampling_defaults=sampling_defaults, fit_max_tokens=a.fit_max_tokens, grammar=a.grammar,
+                  sampling_defaults=sampling_defaults, nothink_sampling=a.nothink_sampling_launch,
+                  fit_max_tokens=a.fit_max_tokens, grammar=a.grammar,
                   grammar_engine=bool(a.mock_engine or has_grammar), dialect=dialect,
                   video_max_tokens=a.video_max_tokens or dialect.video_max_tokens or VIDEO_MAX_TOKENS,
                   more_samplers=more_samplers, gbnf_grammar=gbnf_grammar)

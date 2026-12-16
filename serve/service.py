@@ -213,6 +213,7 @@ class Service:
 
     def __init__(self, engine: Engine, tokenizer, template: ChatTemplate, model_name: str = "basalt",
                  vision: Vision | None = None, sampling_defaults: dict | None = None,
+                 nothink_sampling: dict | None = None,
                  fit_max_tokens: bool = False, grammar: bool = GRAMMAR_DEFAULT, grammar_engine: bool = True,
                  dialect: Dialect | None = None, video_max_tokens: int = VIDEO_MAX_TOKENS,
                  more_samplers: bool = False, gbnf_grammar: bool = False):
@@ -229,6 +230,7 @@ class Service:
         # a request's own grammar needs --gbnf-grammar on and an engine started with --grammar
         self.gbnf_grammar = bool(gbnf_grammar and grammar_engine)
         self.sampling_defaults = dict(sampling_defaults or {})   # the model file's sampling defaults
+        self.nothink_sampling = dict(nothink_sampling or {})     # a request that runs without thinking takes these over the defaults, field by field
         self.fifo = threading.Lock()
         self.vram_cv = threading.Condition()            # guards the queued resize; new requests wait while one is queued
         self.vram_queued: dict | None = None            # POST /v1/vram not yet applied: {"reserve_mib": N | None}
@@ -380,13 +382,16 @@ class Service:
             raise ValueError(f"reasoning_budget_tokens: expected a whole number (0 = none), not {value!r}")
         return value if value > 0 else None
 
-    def with_defaults(self, sampling):
-        """The request's sampling with the server's defaults in the fields it leaves out. A greedy request
+    def with_defaults(self, sampling, thinking=True):
+        """The request's sampling with the server's defaults in the fields it leaves out. A request that runs
+        without thinking takes the no-think defaults over the model file's, field by field. A greedy request
         (temperature 0) takes no default penalty: its own penalties stay, a preset's would still move its argmax."""
-        if not self.sampling_defaults:
+        defaults = self.sampling_defaults
+        if not thinking and self.nothink_sampling:
+            defaults = {**defaults, **self.nothink_sampling}
+        if not defaults:
             return sampling
         req_values = {k: v for k, v in (sampling or {}).items() if v is not None}
-        defaults = self.sampling_defaults
         temp = req_values.get("temperature")
         if isinstance(temp, (int, float)) and not isinstance(temp, bool) and temp == 0:
             defaults = {k: v for k, v in defaults.items() if k not in GREEDY_DROPS}
@@ -1728,7 +1733,7 @@ class Service:
         budget_asked = budget           # the request's own budget, before the answer room
         budget_req = sampling
         budget_ready = False
-        sampling = self.with_defaults(sampling)
+        sampling = self.with_defaults(sampling, thinking=thinking)
         parser = self.dialect.parser(thinking, tools, stream_tools=stream_tools)
         detok, n, finish = Detokenizer(self.tok, self.marks), 0, "length"
         lp_channels = LogprobChannels(thinking) if (sampling or {}).get(LOGPROBS_KEY) is not None else None

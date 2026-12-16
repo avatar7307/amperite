@@ -428,6 +428,24 @@ class SamplingOptions(unittest.TestCase):
 
     def test_none_given_sets_nothing(self):
         self.assertEqual(parse([])[0].sampling_launch, {})
+        self.assertEqual(parse([])[0].nothink_sampling_launch, {})
+
+    def test_nothink_command_line_values(self):
+        a, _, _, cli_words = parse(["--nothink-temperature", "0.7", "--nothink-top-p=0.8",
+                                    "--nothink-presence-penalty", "1.5"])
+        self.assertEqual(a.nothink_sampling_launch, {"temperature": 0.7, "top_p": 0.8, "presence_penalty": 1.5})
+        self.assertEqual(a.sampling_launch, {})
+        self.assertEqual(cli_words, [])
+
+    def test_nothink_config_entry_keys(self):
+        a = parse([], {"server": {"nothink_temperature": 0.7, "nothink-top-p": 0.8}})[0]
+        self.assertEqual(a.nothink_sampling_launch, {"temperature": 0.7, "top_p": 0.8})
+
+    def test_nothink_bad_values(self):
+        for flag, bad in (("--nothink-temperature", "-1"), ("--nothink-top-p", "1.5"), ("--nothink-top-k", "2.5"),
+                          ("--nothink-repetition-penalty", "0")):
+            with self.assertRaises(SystemExit, msg=(flag, bad)):
+                parse([flag, bad])
 
     def test_config_server_section_and_command_line_wins(self):
         cfg = {"server": {"temperature": 0.3, "top-k": 10, "min_p": 0.1}}
@@ -595,8 +613,9 @@ class EveryOption(unittest.TestCase):
             return 1024
         if act.type is float or act.type is cost_rate:   # --cost-*: a price per million tokens
             return 0.25
-        if act.dest in SAMPLING_KEYS:                      # the model file's checks apply
-            return 0.5 if SAMPLING_KEYS[act.dest][0] is float else 7
+        key = act.dest.removeprefix("nothink_")
+        if key in SAMPLING_KEYS:                           # the model file's checks apply, nothink_* included
+            return 0.5 if SAMPLING_KEYS[key][0] is float else 7
         # a path the config file resolves against its own directory: absolute in this platform's own form, so the
         # resolution leaves it as it is
         return str(Path(TMP.name) / "x") if act.dest in ("model", "tokenizer", "image_dir", "chat_template") else "x"
