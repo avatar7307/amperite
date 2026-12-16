@@ -26,3 +26,4 @@ __pycache__/
 /data/expert-profile-*.prof
 /reports/
 /research_notes/
+/rust-tests/target/

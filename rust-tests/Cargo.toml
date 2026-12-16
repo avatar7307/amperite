@@ -1,0 +1,16 @@
+[package]
+name = "basalt-api-tests"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Black-box tests for the live server API (AGENTS.md: verify independently with Rust
+# black-box tests against the live server API). They need a running server:
+#   scripts\amperite_start.cmd   (or any basalt serve on the port)
+#   cd rust-tests && cargo test
+# BASALT_BASE_URL overrides the target (default http://127.0.0.1:8080).
+# With no server listening the tests skip with a warning instead of failing.
+
+[dev-dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json"] }
+serde_json = "1"
