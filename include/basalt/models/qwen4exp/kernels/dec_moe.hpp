@@ -31,8 +31,9 @@ constexpr int kDmMaxX = 2;           ///< peer cards past the first, each with i
 struct DmRing {
     int32_t n_tok = 0, layer = 0, n_vram = 0, n_peer = 0, n_cpu = 0, pad[3] = {};
     int32_t ids[kDmCap] = {};
-    int32_t kind[kDmCap] = {};       ///< 0: CUDA0's VRAM tier, 2: the peer card, 3 + q: further peer q, -1: the CPU
-                                     ///< pool; a further peer's own ring holds its entries as 2 and every other GPU's as 0
+    int32_t kind[kDmCap] = {};       ///< 0: CUDA0's VRAM tier, 1: the staged share, 2: the peer card, 3 + q: further
+                                     ///< peer q, -1: the CPU pool; a further peer's own ring holds its entries as 2 and
+                                     ///< every other GPU's as 0
 };
 
 /// CUDA0's grouped plan (native_expert_grouped's lists) and every entry's tier, on the device.
