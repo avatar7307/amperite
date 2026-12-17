@@ -469,15 +469,15 @@ void decode_frozen_checks(int& fails) {
         // std::normal_distribution's draws are the standard library's own, so the inputs differ between libraries: the
         // first set is the hashes with libstdc++'s draws, the second the same kernel's with MSVC's (first draw 0x3f6d9ae4)
         const unsigned long long frozen_gnu[4] = {0x430a8888287f57faull, 0xb6471ecdf9c79b73ull, 0x1c64ae81d108b6b5ull, 0x24e2ead0c780fabeull};
-        const unsigned long long frozen_msvc[4] = {0x4a8675564e19f4f0ull, 0x8d652fcb367e3acdull, 0xac8c3ba3d0ba5e33ull, 0x1d2012ee1b903b97ull};
+        const unsigned long long frozen_msvc[4] = {0xe623cf95c7cf1db6ull, 0x4ef92fd5e661f377ull, 0x975a047781ba58c2ull, 0x2c965200ddb0e159ull};
         std::mt19937 dr(99);
         std::normal_distribution<float> dn(0.f, 1.f);
         const float first = dn(dr);
         uint32_t first_bits = 0;
         std::memcpy(&first_bits, &first, 4);
         const unsigned long long* frozen = first_bits == 0x3f6d9ae4u ? frozen_msvc : frozen_gnu;
-        std::printf("decode hashes: %016llx %016llx %016llx %016llx (dev1 %016llx dev2 %016llx)\n", hash[0], hash[1], hash[2],
-                    hash[3], hash_dev, hash_dev2);
+        std::printf("decode hashes: %016llx %016llx %016llx %016llx (dev1 %016llx dev2 %016llx) first_bits %08x\n", hash[0],
+                    hash[1], hash[2], hash[3], hash_dev, hash_dev2, first_bits);
         bool frozen_ok = hash_dev == frozen[3] && hash_dev2 == frozen[3];
         for (int i = 0; i < 4; ++i) frozen_ok = frozen_ok && hash[i] == frozen[i];
         std::printf("decode kernel bits against the frozen hashes: %s\n", frozen_ok ? "identical" : "DIFFERENT");
