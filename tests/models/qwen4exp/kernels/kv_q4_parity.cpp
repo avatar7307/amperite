@@ -368,13 +368,30 @@ int main() {
         uint8_t* d_vs_ref = dalloc<uint8_t>(pool_bytes);
         uint8_t* d_ks_new = dalloc<uint8_t>(pool_bytes);
         uint8_t* d_vs_new = dalloc<uint8_t>(pool_bytes);
+        // the host copy is pinned, device-mapped memory by contract (KvHostPools); a pageable vector pointer is
+        // not mapped for the device, so allocate it the same way and copy back for the comparison
+        uint8_t *hk_ref = nullptr, *hv_ref = nullptr, *hk_new = nullptr, *hv_new = nullptr;
+        uint8_t *dhk_ref = nullptr, *dhv_ref = nullptr, *dhk_new = nullptr, *dhv_new = nullptr;
+        const auto halloc = [&](uint8_t** h, uint8_t** d) {
+            ck(cudaHostAlloc((void**) h, pool_bytes, cudaHostAllocMapped), "host alloc");
+            ck(cudaMemset(*h, 0, pool_bytes), "host zero");
+            ck(cudaHostGetDevicePointer((void**) d, *h, 0), "host device pointer");
+        };
+        halloc(&hk_ref, &dhk_ref);
+        halloc(&hv_ref, &dhv_ref);
+        halloc(&hk_new, &dhk_new);
+        halloc(&hv_new, &dhv_new);
         std::vector<uint8_t> h_kh_ref(pool_bytes, 0), h_vh_ref(pool_bytes, 0);
         std::vector<uint8_t> h_kh_new(pool_bytes, 0), h_vh_new(pool_bytes, 0);
         k::KvHostPools host_ref{}, host_new{}, stage_ref{}, stage_new{};
-        host_ref.k_q4 = h_kh_ref.data(); host_ref.v_q4 = h_vh_ref.data();
-        host_new.k_q4 = h_kh_new.data(); host_new.v_q4 = h_vh_new.data();
-        stage_ref.k_q4 = d_ks_ref; stage_ref.v_q4 = d_vs_ref;
-        stage_new.k_q4 = d_ks_new; stage_new.v_q4 = d_vs_new;
+        host_ref.k_q4 = dhk_ref;
+        host_ref.v_q4 = dhv_ref;
+        host_new.k_q4 = dhk_new;
+        host_new.v_q4 = dhv_new;
+        stage_ref.k_q4 = d_ks_ref;
+        stage_ref.v_q4 = d_vs_ref;
+        stage_new.k_q4 = d_ks_new;
+        stage_new.v_q4 = d_vs_new;
 
         k::fwht256_inplace_cuda(d_kf, T * H, nullptr);
         k::fwht256_inplace_cuda(d_vf, T * H, nullptr);
@@ -394,6 +411,10 @@ int main() {
         ck(cudaMemcpy(stg_v_ref.data(), d_vs_ref, pool_bytes, cudaMemcpyDeviceToHost), "d2h");
         ck(cudaMemcpy(stg_k_new.data(), d_ks_new, pool_bytes, cudaMemcpyDeviceToHost), "d2h");
         ck(cudaMemcpy(stg_v_new.data(), d_vs_new, pool_bytes, cudaMemcpyDeviceToHost), "d2h");
+        ck(cudaMemcpy(h_kh_ref.data(), dhk_ref, pool_bytes, cudaMemcpyDeviceToHost), "d2h");
+        ck(cudaMemcpy(h_vh_ref.data(), dhv_ref, pool_bytes, cudaMemcpyDeviceToHost), "d2h");
+        ck(cudaMemcpy(h_kh_new.data(), dhk_new, pool_bytes, cudaMemcpyDeviceToHost), "d2h");
+        ck(cudaMemcpy(h_vh_new.data(), dhv_new, pool_bytes, cudaMemcpyDeviceToHost), "d2h");
 
         const bool eq_vram = vram_k_ref == vram_k_new && vram_v_ref == vram_v_new;
         const bool eq_host = h_kh_ref == h_kh_new && h_vh_ref == h_vh_new;
@@ -409,6 +430,10 @@ int main() {
                         (void*) d_k_new, (void*) d_v_new, (void*) d_ks_ref, (void*) d_vs_ref, (void*) d_ks_new,
                         (void*) d_vs_new})
             cudaFree(p);
+        cudaFreeHost(hk_ref);
+        cudaFreeHost(hv_ref);
+        cudaFreeHost(hk_new);
+        cudaFreeHost(hv_new);
     }
 
     cudaFree(d_src);
