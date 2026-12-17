@@ -382,11 +382,13 @@ class PoolCounters(unittest.TestCase):
 
 FAKE = r'''
 import sys
+import time
 print("INFO engine=fake context=4096", flush=True)
 print("READY 4096 stop", flush=True)
 for raw in sys.stdin:
     if raw.startswith("GEN"):
         print("INFO running=1 preempted=1 preemptions=1 preempted_slots=1", flush=True)
+        time.sleep(0.05)                                        # a stretch the monotonic clock can measure
         print("T 65", flush=True)
         print("INFO running=2 preempted=0 preemptions=1 preempted_slots=-", flush=True)
         print("DONE 1 3 1.0 1.0 stop 0 0 0 0 0 0 0 0.0 2 0", flush=True)
@@ -419,6 +421,7 @@ class EngineProcess(unittest.TestCase):
                 took = engine.preempts.seconds()
                 self.assertGreater(took, 0)
                 self.assertEqual(engine.preempts.seconds(), took)    # nothing preempted now: it stays
+                engine.close()                                         # release the log before the directory is removed
 
 
 if __name__ == "__main__":
