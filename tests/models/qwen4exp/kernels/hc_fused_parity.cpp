@@ -210,7 +210,7 @@ int main(int argc, char** argv) {
             K::fused_gr_read_multi(a, T, x.xn, s);
             if (router) {
                 K::bf16_gemv_fp32_mmvf_multi(x.mix, N, dwr, x.logits, NE, N, NE, T, s);
-                K::native_router_multi(x.logits, x.ids, x.w, T, 512, 10, s);
+                K::native_router_multi(x.logits, x.ids, x.w, T, NE, KT, s);
             }
         } else {
             K::HcFusedArgs a;
@@ -782,6 +782,30 @@ int main(int argc, char** argv) {
                                 cfg.inject && std::memcmp(tio.data(), rio.data(), (size_t) W * HC * 4) != 0,
                                 std::memcmp(tmix.data(), rmix.data(), (size_t) W * N * 4) != 0,
                                 std::memcmp(txq.data(), rxq.data(), (size_t) W * (N / 32) * 36) != 0);
+                    // Where and how far the wide read's outputs drift from the token-at-a-time reads.
+                    const auto scan = [](const float* x, const float* y, size_t n, size_t* first, double* worst) {
+                        *first = n;
+                        *worst = 0.0;
+                        for (size_t i = 0; i < n; ++i) {
+                            const double d = std::fabs((double) x[i] - (double) y[i]);
+                            if (d != 0.0 && *first == n) *first = i;
+                            if (d > *worst) *worst = d;
+                        }
+                    };
+                    size_t fl = 0, fm = 0;
+                    double wl = 0.0, wm = 0.0;
+                    scan(tlo.data(), rlo.data(), (size_t) W * LR, &fl, &wl);
+                    scan(tmix.data(), rmix.data(), (size_t) W * N, &fm, &wm);
+                    size_t xbad = 0, xf = (size_t) W * (N / 32) * 36;
+                    for (size_t i = 0; i < (size_t) W * (N / 32) * 36; ++i)
+                        if (txq[i] != rxq[i]) {
+                            ++xbad;
+                            if (xf == (size_t) W * (N / 32) * 36) xf = i;
+                        }
+                    std::printf("  drift: lo worst %.6g first @%zu (tok %zu row %zu; ref %.6g wide %.6g) | mix worst %.6g first @%zu (tok %zu col %zu; ref %.6g wide %.6g) | xq %zu/%zu bytes differ, first @%zu\n",
+                                wl, fl, fl / LR, fl % LR, fl < rlo.size() ? rlo[fl] : 0.0f, fl < tlo.size() ? tlo[fl] : 0.0f,
+                                wm, fm, fm / N, fm % N, fm < rmix.size() ? rmix[fm] : 0.0f, fm < tmix.size() ? tmix[fm] : 0.0f,
+                                xbad, (size_t) W * (N / 32) * 36, xf);
                     ++cbad;
                 }
             }
@@ -810,7 +834,9 @@ int main(int argc, char** argv) {
                 std::printf("wide hc8 bench %-5s T=%3d cold: %6.1f us\n", tag, W, 1e3 * tot / reps);
             }
         }
-        for (void* p : {(void*) gd, (void*) gu, (void*) gi, (void*) gr, (void*) ggi, (void*) gR, (void*) gbo,
+        // gd, gu and gi stay allocated: their hc8 copies are registered by pointer and the registry has no removal,
+        // so a freed address could come back as another shape's matrices and resolve to these copies' geometry
+        for (void* p : {(void*) gr, (void*) ggi, (void*) gR, (void*) gbo,
                         (void*) ginj, (void*) gwn, (void*) gxn, (void*) glo, (void*) grs, (void*) gio, (void*) gmix,
                         (void*) glg, (void*) gw, (void*) gids, (void*) ggsh, gxq, gxqs})
             cudaFree(p);

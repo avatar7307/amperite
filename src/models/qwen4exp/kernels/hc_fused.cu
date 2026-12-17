@@ -1205,6 +1205,16 @@ __global__ void __launch_bounds__(THREADS, 1) hc_wide_x_hc8_kernel(const __grid_
     const int di = Cfg::CN_G * CN_HS + hs;   // the half-stream's w_inject item
     cn_issue<Cfg>(a, di, tid, smem);
     cn_x<T, Cfg>(a, hs, tid, smem, s_ssp, W.cns + (size_t) t0 * CN_HS, true);
+    // the down kernel reads x from the scratch: the shared memory's two planes per token go back to the linear row
+    {
+        constexpr int F4 = Cfg::CN_W / 4;
+        const float4* Xs = reinterpret_cast<const float4*>(smem + Cfg::CN_XOFF);
+        for (int idx = tid; idx < T * F4; idx += THREADS) {
+            const int k = idx / F4, e4 = idx - k * F4;
+            *reinterpret_cast<float4*>(a.xn + (size_t) k * Cfg::D + hs * Cfg::CN_W + 4 * e4) =
+                Xs[k * F4 + (e4 & 1) * (Cfg::CN_W / 8) + (e4 >> 1)];
+        }
+    }
     if (a.q_inject != nullptr)
         cn_dot<T, Cfg>(cn_rows<Cfg>(a, di), tid, smem, W.cnp + (size_t) t0 * CN_HS * Cfg::CN_ROWS);
 }
