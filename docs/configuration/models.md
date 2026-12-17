@@ -38,7 +38,7 @@ Each entry is checked before anything loads, by the engine's own rules:
 | Value the model refuses (`max-context` past its maximum) | stops the start | stops the start |
 | Unknown name | stops the start | stops the start |
 
-`kv` takes each model's own values (`q4_0` and `k8v4` among them for Flash-Next); another value stops the start with the model's accepted values named. Two aliases that are the same, or two entries sharing a cache
+`kv` takes each model's own values (`nvfp4` and `k8v4` among them for Flash-Next); another value stops the start with the model's accepted values named. Two aliases that are the same, or two entries sharing a cache
 directory, stop the start too.
 
 What the settings alone can say (a malformed file, a missing model file, a taken port) is checked first and exits at once. The server then
