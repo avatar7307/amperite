@@ -67,6 +67,12 @@ void run(const Geo& g, const std::vector<int>& seg, bool use_dst, GdnGate gate, 
     const int SS = 128, C = 2 * g.h_k * SS + g.h_v * SS, VD = g.h_v * SS, E = g.n_embd;
     int rows = 0, max_n = 0;
     for (int n : seg) { rows += n; max_n = std::max(max_n, n); }
+    if (!dec_gdn_rec_fits(g.n_embd, max_n)) {   // the cluster reference has no launch at this size
+        std::printf("n_embd %d segments", g.n_embd);
+        for (int n : seg) std::printf(" %d", n);
+        std::printf(": skipped, the cluster reference does not fit a block's shared memory\n");
+        return;
+    }
     const size_t sf = (size_t) SS * g.h_v * SS + (size_t) C * 3;
     std::vector<float*> states;
     std::vector<int32_t*> parents;

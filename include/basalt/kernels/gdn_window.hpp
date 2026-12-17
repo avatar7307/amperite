@@ -63,6 +63,9 @@ struct DecRecArgs {
 };
 /// The block widths dec_gdn_rec is built for.
 bool dec_gdn_rec_supported(int n_embd);
+/// True when a window of max_t rows at a width has a non-split recurrence launch within the block's shared-memory
+/// limit; the segmented recurrence shares the layout, and the split kernels run at any supported size.
+bool dec_gdn_rec_fits(int n_embd, int max_t);
 /// The recurrence of tokens [0, n_tok) from the untouched state; one cluster of four blocks per value head (of the
 /// head map's value heads when a.nk > 0).
 void dec_gdn_rec(const DecRecArgs& a, int n_tok, void* stream);

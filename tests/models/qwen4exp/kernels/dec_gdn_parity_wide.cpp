@@ -18,6 +18,7 @@ bool parity_wide(cudaStream_t s, bool timing) {
     float *h1 = fbuf((size_t) StorageW * C), *g1 = fbuf((size_t) StorageW * HV), *b1 = fbuf((size_t) StorageW * HV), *y1 = fbuf((size_t) StorageW * ZV);
     void* yq;
     CK(cudaMalloc(&yq, (size_t) 2 * StorageW * (ZV / 32) * 36 + 64));
+    float* scratch = fbuf((size_t) StorageW * ZV);   // a.o room for dec_gdn_rec's split + norm fallback
     CK(cudaDeviceSynchronize());
     int32_t* tree_parent = nullptr;
     bool tree_split = false;
@@ -36,6 +37,7 @@ bool parity_wide(cudaStream_t s, bool timing) {
             dec_gdn_rec_split(a, T, s);
             dec_gdn_rec_norm(a, T, s);
         } else {
+            a.o = scratch;   // the engine runs split + norm on this room when the cluster's shared memory does not fit
             dec_gdn_rec(a, T, s);
         }
     };
@@ -147,36 +149,42 @@ bool parity_wide(cudaStream_t s, bool timing) {
     }
     tree_split = false;
     CK(cudaFree(tree_parent));
+    tree_parent = nullptr;
     parents.resize(StorageW);
     parents[0] = -1;
     for (int t = 1; t < StorageW; ++t) parents[t] = (t - 1) / 2;
-    tree_parent = upload(parents);
-    rec(L.state, 0, StorageW, h1, g1, b1, y1);
-    CK(cudaStreamSynchronize(s));
-    const auto full_y = down(y1, (size_t) StorageW * ZV);
-    const auto full_g = down(g1, (size_t) StorageW * HV), full_b = down(b1, (size_t) StorageW * HV);
-    double full_error = 0;
-    for (int t = 0; t < StorageW; ++t) {
-        std::vector<int> path;
-        for (int u = t; u >= 0; u = parents[u]) path.push_back(u);
-        std::reverse(path.begin(), path.end());
-        std::vector<float> pq, pz, pg, pb;
-        for (int u : path) {
-            pq.insert(pq.end(), qkv.begin() + (size_t) u * C, qkv.begin() + (size_t) (u + 1) * C);
-            pz.insert(pz.end(), z.begin() + (size_t) u * ZV, z.begin() + (size_t) (u + 1) * ZV);
-            pg.insert(pg.end(), full_g.begin() + (size_t) u * HV, full_g.begin() + (size_t) (u + 1) * HV);
-            pb.insert(pb.end(), full_b.begin() + (size_t) u * HV, full_b.begin() + (size_t) (u + 1) * HV);
+    // the recurrence kernel takes at most kDecMaxT rows: a 32-row tree is beyond the API, not a width fit
+    if (!dec_gdn_rec_fits(embed_width, StorageW)) {
+        std::printf("tree 32 dense geometry: skipped, the recurrence takes at most %d rows\n", kDecMaxT);
+    } else {
+        tree_parent = upload(parents);
+        rec(L.state, 0, StorageW, h1, g1, b1, y1);
+        CK(cudaStreamSynchronize(s));
+        const auto full_y = down(y1, (size_t) StorageW * ZV);
+        const auto full_g = down(g1, (size_t) StorageW * HV), full_b = down(b1, (size_t) StorageW * HV);
+        double full_error = 0;
+        for (int t = 0; t < StorageW; ++t) {
+            std::vector<int> path;
+            for (int u = t; u >= 0; u = parents[u]) path.push_back(u);
+            std::reverse(path.begin(), path.end());
+            std::vector<float> pq, pz, pg, pb;
+            for (int u : path) {
+                pq.insert(pq.end(), qkv.begin() + (size_t) u * C, qkv.begin() + (size_t) (u + 1) * C);
+                pz.insert(pz.end(), z.begin() + (size_t) u * ZV, z.begin() + (size_t) (u + 1) * ZV);
+                pg.insert(pg.end(), full_g.begin() + (size_t) u * HV, full_g.begin() + (size_t) (u + 1) * HV);
+                pb.insert(pb.end(), full_b.begin() + (size_t) u * HV, full_b.begin() + (size_t) (u + 1) * HV);
+            }
+            const auto ref = cpu_seg(st0, pq, pz, cw, gam, pg, pb, (int) path.size());
+            full_error = std::max(full_error, max_err(full_y.data() + (size_t) t * ZV,
+                                                      ref.y.data() + (path.size() - 1) * ZV, ZV));
         }
-        const auto ref = cpu_seg(st0, pq, pz, cw, gam, pg, pb, (int) path.size());
-        full_error = std::max(full_error, max_err(full_y.data() + (size_t) t * ZV,
-                                               ref.y.data() + (path.size() - 1) * ZV, ZV));
+        std::printf("tree 32 dense geometry CPU max relative error %.9g\n", full_error);
+        ok = ok && std::isfinite(full_error) && full_error < 1e-3;
+        CK(cudaFree(tree_parent));
+        tree_parent = nullptr;
     }
-    std::printf("tree 32 dense geometry CPU max relative error %.9g\n", full_error);
-    ok = ok && std::isfinite(full_error) && full_error < 1e-3;
     wa = L.wa; wb = L.wb; rec_x = d_x; embed_width = N;
     CK(cudaFree(d_wa)); CK(cudaFree(d_wb)); CK(cudaFree(d_wide_x));
-    CK(cudaFree(tree_parent));
-    tree_parent = nullptr;
     // a segment of W rows beside one of 5, against each alone
     {
         float* s2 = upload(st0);

@@ -842,6 +842,13 @@ template<int MAXT, int NJ> struct SegK {
 
 constexpr size_t kBlockSmemMax = 99 * 1024;   // the most shared memory a block takes
 
+bool dec_gdn_rec_fits(int n_embd, int max_t) {
+    if (max_t < 1 || max_t > kDecMaxT || !dec_gdn_rec_supported(n_embd)) return false;
+    bool ok = true;
+    by_width<RecK>(n_embd, max_t, [&](auto k) { ok = k.smem <= kBlockSmemMax; });
+    return ok;
+}
+
 // a block of four groups a head; false when its shared memory is above a block's
 template<class K, class... Args>
 static bool launch_groups(K k, dim3 grid, cudaStream_t s, Args... args) {
