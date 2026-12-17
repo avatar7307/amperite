@@ -519,6 +519,8 @@ if(BUILD_TESTING)
     target_include_directories(glm5next_kernel_bench PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${_gpu_include_directories})
     target_link_libraries(glm5next_kernel_bench PRIVATE model_glm5next ${_gpu_runtime_target})
     basalt_gpu_test(NAME glm5next_kernel_bench COMMAND glm5next_kernel_bench)
+    # the bench asks for a device its kernels are built for and exits 77 without one; ctest must read that as a skip
+    set_tests_properties(glm5next_kernel_bench PROPERTIES SKIP_RETURN_CODE 77)
   endif()
   # the pack reader against a tiny generated pack - geometry, tensors and experts layout (no GPU)
   add_executable(glm5next_pack_test tests/models/glm5next/pack_test.cpp)
