@@ -567,10 +567,13 @@ inline MetaValue read_value(Cursor& c, MetaType t, int depth = 0) {
 
 // A GGUF-shaped view of a file that is not a GGUF: the metadata and the tensor directory come from elsewhere
 // (a .basalt model file's `meta` section) and every tensor offset is an absolute file offset.  Registered under the
-// file's path, so everything that opens `GgufFile(path)` reads the tensors in place from it.
+// file's path, so everything that opens `GgufFile(path)` reads the tensors in place from it.  A pack in parts is
+// registered under its first part's path, and `data_path` names the part whose bytes the offsets index (the one that
+// holds the `gguf` section).
 struct VirtualGguf {
     std::map<std::string, MetaValue> meta;
-    std::vector<TensorInfo> tensors;   // offset: absolute, from the start of the file
+    std::vector<TensorInfo> tensors;   // offset: absolute, from the start of the data file
+    std::string data_path;             // the file the offsets index; empty: the path it is registered under
 };
 
 inline std::map<std::string, std::shared_ptr<const VirtualGguf>>& gguf_virtual_registry() {
@@ -629,7 +632,10 @@ private:
         // A read-only view: the pages are the cache manager's or page cache's, demand faulted, and nothing here writes
         // to them.
         std::string why;
-        auto m = platform::MappedFile::open_ro(path_, &why);
+        const auto& reg = gguf_virtual_registry();
+        const auto it = range_bytes_ ? reg.end() : reg.find(path_);
+        const bool is_virtual = it != reg.end();
+        auto m = platform::MappedFile::open_ro(is_virtual && !it->second->data_path.empty() ? it->second->data_path : path_, &why);
         if (!m) throw std::runtime_error(why);
         map_ = std::move(*m);
         base_ = map_.data();
@@ -641,9 +647,7 @@ private:
             parse();
             return;
         }
-        const auto& reg = gguf_virtual_registry();
-        const auto it = reg.find(path_);
-        if (it != reg.end()) {
+        if (is_virtual) {
             virtual_ = true;
             meta_ = it->second->meta;
             tensors_ = it->second->tensors;
@@ -739,6 +743,10 @@ inline uint64_t tensor_payload_bytes(const TensorInfo& t) {
         if (t.shape.size() != 2 || t.shape[0] < 4 || t.shape[0] % 4 || t.shape[1] == 0 || t.shape[0] > (1u << 20) ||
             t.shape[1] > (1u << 24)) return 0;
         return t.shape[1] * ms_row_bytes(t.shape[0], ms_bits(t.type)) + t.shape[0];
+    }
+    if (t.type > 180 && t.type <= 188) {   // EXL3 n-gram rows: an fp16 scale, then K bits per value of the model's row width
+        if (t.shape.size() != 2 || t.shape[0] == 0 || t.shape[0] % 32 || t.shape[0] > 160 || t.shape[1] > (1u << 30)) return 0;
+        return t.shape[1] * (2 + t.shape[0] * (t.type - 180) / 8);
     }
     int be = 0, bb = 0;
     if (t.shape.empty() || !block_geometry(t.type, be, bb) || t.shape[0] % (uint64_t) be) return 0;
