@@ -581,7 +581,8 @@ static bool check_decode_graph(bool reduced) {
                     "finite=%d pdl_launches=%ld\n", shape.depth, rows, mma_plan_name(plan),
                     info.stages == 0 ? (info.ping_pong ? "registers-ping-pong" : "registers") : mma_ring_name(info), replays,
                     info.prime_span, identical, (long long) bucket, (long long) fewest, finite, pdl_launches);
-        pass &= identical && finite && pdl_launches > 0 && primed;
+        // a device below compute capability 9.0 launches the chain plainly (pdl.hpp), so no attributed launch to count
+        pass &= identical && finite && (pdl_launches > 0 || !basalt::kernels::pdl_device_ok()) && primed;
     }
     if (stream) cudaStreamDestroy(stream);
     for (void* p : {(void*) dy, (void*) dtaps, (void*) dqs, (void*) drs, (void*) dkr, (void*) dvr, (void*) dtable, (void*) dq,

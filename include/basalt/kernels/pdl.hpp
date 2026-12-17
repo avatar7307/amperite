@@ -104,6 +104,27 @@ inline bool pdl_kernel_ok(const void* func) {
     known[key] = ok;
     return ok;
 }
+
+/// True when the current device takes launches with the programmatic attribute (compute capability 9.0+), per device.
+inline bool pdl_device_ok() {
+    int dev = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess) {
+        (void) cudaGetLastError();
+        return false;
+    }
+    static std::mutex mu;
+    static std::map<int, bool> known;
+    std::lock_guard<std::mutex> lock(mu);
+    const auto it = known.find(dev);
+    if (it != known.end()) return it->second;
+    int major = 0;
+    const bool ok = cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess && major >= 9;
+    known[dev] = ok;
+    return ok;
+}
+#else
+/// True when the current device takes launches with the programmatic attribute; never below the attribute's runtime.
+inline bool pdl_device_ok() { return false; }
 #endif
 
 /// For a launch made by hand (cudaLaunchKernelEx): true when the scope asks for the programmatic attribute here
