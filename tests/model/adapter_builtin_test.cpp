@@ -135,7 +135,7 @@ int main(int argc, char** argv) {
         check(hy->make_model() == nullptr, "hy4 runs its own start");
         auto opts = hy->make_options();
         check(opts != nullptr, "hy4 make_options returns options");
-        check(hy->planned_spec(*opts) == 6, "hy4 default planned_spec is 6");
+        check(hy->planned_spec(*opts) == 0, "hy4 default planned_spec is 0 without --spec");
         int i1 = 0;
         std::vector<char*> f1 = {(char*) "--trunk", (char*) "q6_k"};
         check(take_flag(*hy, f1, i1, *opts), "hy4 parses --trunk q6_k");
