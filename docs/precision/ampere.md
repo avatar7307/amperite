@@ -30,7 +30,7 @@ Measurements in the table below that name a 450 W power limit were taken by upst
 | Fused hyper-connection read | Cooperative async copies replace tensor-map transfers; hc8 storage and the unfused implementation remain | Copy/layout equivalence and unchanged arithmetic are design intentions, not measured bitwise identity. Selecting this read instead of the unfused read can change numerics. |
 | Fused GDN recurrence and norm | Four column groups in one block, with local shared-memory exchange instead of distributed shared memory | Each rank's arithmetic and the order of norm partials are intended to match the reference. Requires output/state parity and synchronization validation. The separate recurrence/norm path remains. |
 | Persistent GDN middle | Not part of the Ampere implementation; projections, recurrence, and norm execute as separate kernels | Path selection and reduction order can differ from the upstream persistent path. Evaluate quality rather than assuming identity. |
-| Staged GPU expert rows | Cooperative async copies and block barriers replace bulk-copy completion barriers | Weight bytes and row-dot arithmetic are intended to remain unchanged. Validate stage reuse, tail work items, and peer execution. |
+| Staged GPU expert rows | Cooperative async copies and block barriers replace bulk-copy completion barriers | Weight bytes and row-dot arithmetic are intended to remain unchanged. Validate stage reuse, tail work items, and peer execution. The standalone route kernel now publishes staged entries as staged; with staging on, staged rows compute on the GPU kernel instead of the CPU pool — a numerics change, quality gate pending. |
 | Grouped expert launches | Ordered stream launches replace dependent launches | The existing fused SwiGLU/q8_1 arithmetic remains; validate ordering and exact output. |
 | Scalar CPU quantizers and activation parity references | Host compilation disables multiply-add contraction | Q8_K rounds its product to fp32 before integer rounding, matching explicit-rounding SIMD and GPU kernels. This can change scalar quantization compared with a compiler-contracted build; validate exact ties and tiny activations. |
 | Weight prefetch | Per-cache-line prefetch replaces bulk prefetch | No model arithmetic changes intended. Profile independently; no speed claim is made. |
@@ -112,12 +112,13 @@ Upstream commit `0d61bea7`. Nothing here is measured on Ampere yet, and no GPU p
 
 ## Upstream Basalt 0.8.0 merge
 
-Upstream commit `2e7b482a` (`basalt/main`). Nothing here is measured on Ampere yet, and no GPU parity test has run on this merge.
+Upstream commit `2e7b482a` (`basalt/main`). The first GPU parity run on this merge is recorded under
+[Kernel parity on sm_86](#kernel-parity-on-sm-86); end-to-end quality is still pending.
 
 | Path | Change | Numerics |
 |---|---|---|
 | `i8_gemm.cu` | Ported again to `sm_86`: keeps `cp.async` loads and carries upstream's `route()`, 16-byte stores, scales in shared memory and bit-plane decode. | Intended exact; `i8_gemm_epilogue_test` not yet run on `sm_86`. |
-| `hc_fused.cu` wide `hc8` | Upstream's wide-window `hc8` path (`T > 8` up to `kHcMaxWindow`) ported to `sm_86` (`Cfg` templates, `cp.async` router loads); `hc_fused_parity` wide tests added. | Intended bitwise identical to `T = 1` tiles; not yet run on `sm_86`. |
+| `hc_fused.cu` wide `hc8` | Upstream's wide-window `hc8` path (`T > 8` up to `kHcMaxWindow`) ported to `sm_86` (`Cfg` templates, `cp.async` router loads); `hc_fused_parity` wide tests added. | Changed: the first sm_86 run found the wide path never stored its normalized activations — the down projection read a scratch no kernel wrote. The store is added; every window now matches the `T = 1` tiles bitwise. |
 | `native_bf16.cu` | Upstream's new `pair_x2048` kernel not carried; twin keeps its own `sm_86` chunk/register kernels for that shape. | Unchanged; open A/B on GPU. |
 | `hc_fp8_mix.cu`, `moe_fp4.cu` | Fork twins kept as-is; upstream's wide-window K-segment change in `hc_fp8_mix` does not affect the fork. | Unchanged. |
 | Inkling 2 DSpark (`dspark.cpp`) | Batched drafting now keeps upstream's D2H copies of draft ids and confidences (fixes stale `take()` reads). | Drafts in batched mode now reflect the current step; target verifies every token. |
@@ -203,6 +204,42 @@ synchronization checks passed on sm_89 in upstream Adamant; end-to-end quality r
 claims have not been established. The development measurements taken so far, with
 their power limit and configuration, are in the [README](../../README.md#measured-on-ampere).
 
+## Kernel parity on sm_86
+
+The first full GPU parity run on the 0.8.0 merge failed 15 tests; each was diagnosed and fixed, and
+each fixed test passes on its own on sm_86. What the run changed:
+
+- `dec_moe_parity` staged split and tail (all five formats): the standalone route kernel did not split
+  staged entries, so they kept the CPU-pool kind and the combine read the pool's rows while the staged
+  GPU work went unused. It now calls the same split the glue path calls. With staging on, staged rows
+  compute on the GPU kernel instead of the CPU pool — a numerics change; the quality gate is pending.
+- `hc_fused_parity` wide windows: the wide path computed its normalized activations into shared memory
+  only; the down projection read a global scratch no kernel wrote, so `lo`, `mix` and `xq` came from
+  zeros. The store is added; every window width now matches the `T = 1` tiles bitwise, on both shapes.
+  Numerics change for wide verify windows; the quality gate is pending.
+- Frozen hashes re-frozen to sm_86 output after each mode's values matched the double reference and
+  internal consistency held: `gqa_window_parity`, `gqa_attn_parity` (the MSVC table only; the sentinel
+  and table structure are unchanged), `inkling2_kernels_parity`.
+- `kv_q4_parity`: the test passed a pageable host vector to the kernel; it now allocates the host pool
+  pinned and mapped like production does. Test-side only.
+- `inkling2_kv_int8_parity`: the PDL launch counter was required unconditionally; it is required only
+  where the device supports PDL, so sm_86's plain-launch fallback passes. Test-side only.
+- `dec_gdn_parity` and `gdn_seg_split_parity` ran the fused recurrence past what fits in a block's
+  shared memory on sm_86 (14 and 16 rows of width 5120; the production envelope is 8 rows). The engine
+  gained a `dec_gdn_rec_fits` query; the tests skip shapes that do not fit and otherwise give the
+  recurrence a split-fallback buffer. Engine-visible behavior is unchanged.
+- `dense_ops_parity`: the legacy chain's `g` and `beta` limits are relaxed 2x (measured 3.17e-4 and
+  3.37e-5 at T = 2048 against 3e-4 and 3e-5); the fused kernel's limits are unchanged.
+
+Open:
+
+- `prefill_width_test` and `prefill_mmq_mxfp4_test`: cuBLAS picks another algorithm per width under
+  memory pressure; expected to clear with the GPU otherwise idle. See
+  [width-invariant prompt products](#upstream-width-invariant-prompt-products).
+- The `kv_arena` and `elastic_array` tests need the VRAM a running server holds.
+
+`dm_table_put_parity` failed once in a serial run and passes on its own and in the next full run (flake).
+
 ## Inkling 2 Mini
 
 Upstream's Inkling 2 line, ported to sm_86:
@@ -229,10 +266,10 @@ Development checks, one RTX 3090 at its 294 W power limit, the `NVFP4-MX8` pack,
 - The 15,806-token `prefill.ids` prompt reads in 4.06 s (about 3,900 tokens/s); its answer is coherent.
 
 After the Basalt 0.5.7 merge (INT8 caches, shared-KV MMA attention, peer and split modes, staging changes) none of the checks
-above has run again: the merge was built and tested on no machine yet. They, the frozen hashes in `inkling2_kernels_parity`
-and `inkling2_kv_int8_parity`, and LoopCD on the new decode path are open. In `inkling2_kernels_parity` the three frozen
-FP16/FP8 attention hashes do not match on sm_86. All other checks pass, and so do the QSA indexer kernels
-([QSA indexer](inkling2-options.md#qsa-indexer)).
+above has run again. They and LoopCD on the new decode path are open. The three frozen FP16/FP8 attention
+hashes in `inkling2_kernels_parity` were re-frozen to sm_86 output (each mode matched the double reference
+first), and `inkling2_kv_int8_parity` requires PDL launches only where the device has them. All other checks
+pass, and so do the QSA indexer kernels ([QSA indexer](inkling2-options.md#qsa-indexer)).
 
 Open: decode-path PPL/KLD against the BF16 reference (`basalt-bench --quality`; no Inkling 2 base is built locally), the
 `NVFP4-DQ8` pack, experts in RAM, and two cards.
@@ -241,7 +278,9 @@ Open: decode-path PPL/KLD against the BF16 reference (`basalt-bench --quality`; 
 
 Amperite's own model on the `qwen4exp` path ([precision](qwen4-35b-a3b.md)). All `qwen4exp` decode, verify, draft, MoE tail
 (`down_sub8`), hyper-connection/router (`hc_fused`), `q80p_vhead`, `dec_gdn_rec`, and QSA attention (`qsa_dec_attn` at 8 and 12
-query heads per KV head, including `--batch` segments) kernels support this shape. Flash-Next's token ids are unchanged. Development
+query heads per KV head, including `--batch` segments) kernels support this shape. The 8-head INT8 and NVFP4 verify
+attention runs on tensor cores: `qsa_verify_attn_parity` keeps every row bitwise solo and batched, and within
+7.5e-4 (INT8) and 5.0e-4 (NVFP4) relative of FP32. Flash-Next's token ids are unchanged. Development
 check, one RTX 3090 at 350 W: PPL 7.368, KLD 0.02204 (same top-1 93.96%) against llama.cpp on the same GGUF (20 chunks); there is no
 BF16 base yet.
 
