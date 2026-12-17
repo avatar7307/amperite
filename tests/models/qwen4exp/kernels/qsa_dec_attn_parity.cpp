@@ -1,5 +1,6 @@
 // tests/models/qwen4exp/kernels/qsa_dec_attn_parity.cpp - qsa_dec_attn against qsa_decode_attn_batch (+ native_qsa_gate_apply), bitwise,
-// on random NVFP4, INT8 and FP16 pools through a permuted page table with masked pages.
+// on random NVFP4, INT8 and FP16 pools through a permuted page table with masked pages. The 8-head KV group's INT8 and
+// NVFP4 pools run on tensor cores: those rows are bounded against the reference kernel and the CPU reference, not bitwise.
 //   qsa_dec_attn_parity [iters]
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/models/qwen4exp/kernels/native_qsa.hpp"
@@ -7,6 +8,7 @@
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_dec_attn.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_decode_attn.hpp"
+#include "basalt/models/qwen4exp/shape.hpp"
 #include "nvfp4_oracle.hpp"
 
 #include <cuda_fp16.h>
@@ -40,6 +42,10 @@ template <typename T> std::vector<T> down(const T* d, size_t n) {
     return h;
 }
 uint16_t f16(float x) { __half h = __float2half(x); uint16_t b; std::memcpy(&b, &h, 2); return b; }
+
+// the tensor-core rows' bound against the reference kernel and the CPU reference: fp16 operands and fp32 accumulation
+// stay within a few thousandths of the value scale; structural mistakes are orders of magnitude past it
+constexpr double kTcFrac = 2e-2;
 
 struct Pools {
     int8_t *kq = nullptr, *vq = nullptr;
@@ -189,6 +195,10 @@ void run_shape(int iters, const k::QsaShapes& s) {
         const size_t sf = k::qsa_decode_attn_scratch_floats(cap, s);
         float* scr_ref = dalloc<float>(sf * n_q);
         float* scr_new = dalloc<float>(sf * n_q);
+        // the engine's dispatch: INT8 and NVFP4 pools of an 8-head KV group run on tensor cores (fp16 operands,
+        // fp32 accumulation, not the reference kernel's bits); the wide draft window's INT8 case is its own path
+        const int G = NH / H;
+        const bool tc = (mode == 1 || mode == 6) && G == 8 && !(mode == 1 && n_q == 1 && cap >= 8192);
         const k::QsaAttnPools a = pools_of(mode);
         k::qsa_decode_attn_batch(q, a, ids, steps, cap, s, scr_ref, out_ref, n_q, st);
         k::native_qsa_gate_apply(out_ref, qfull, gated_ref, NH * n_q, D, st);
@@ -201,26 +211,42 @@ void run_shape(int iters, const k::QsaShapes& s) {
             const auto r0 = down(out_ref, nn), x0 = down(out_fm, nn), g0 = down(gated_ref, nn), g1 = down(gated_fm, nn);
             const auto q0 = down(xq_ref, nb), q1 = down(xq_fm, nb);
             size_t b0 = 0, b1 = 0, b2 = 0;
+            double m0 = 0, m1 = 0, ref0 = 0;
             for (size_t i = 0; i < nn; ++i) {
+                ref0 = std::max(ref0, (double) std::fabs(r0[i]));
                 b0 += std::memcmp(&r0[i], &x0[i], 4) != 0;
+                m0 = std::max(m0, (double) std::fabs(r0[i] - x0[i]));
                 b1 += std::memcmp(&g0[i], &g1[i], 4) != 0;
+                m1 = std::max(m1, (double) std::fabs(g0[i] - g1[i]));
             }
             for (size_t i = 0; i < nb; ++i) b2 += q0[i] != q1[i];
-            if (b0 || b1 || b2) ++g_fail;
-            std::printf("%-34s merge + q8_1 rows: %s (attn %zu / gated %zu / q8_1 bytes %zu differ)\n", label,
-                        b0 || b1 || b2 ? "FAIL" : "bitwise", b0, b1, b2);
+            // tensor-core rows: bounded against the reference kernel instead of bitwise; the q8_1 byte count is
+            // informational there (the writer is the merge's own code, checked bitwise on the rows that keep the bits)
+            const bool ok = tc ? (m0 <= kTcFrac * std::max(ref0, 1e-6) && m1 <= kTcFrac * std::max(ref0, 1e-6))
+                               : (b0 | b1 | b2) == 0;
+            if (!ok) ++g_fail;
+            std::printf("%-34s merge + q8_1 rows: %s (attn %zu / gated %zu / q8_1 bytes %zu differ%s)\n", label,
+                        ok ? (tc ? "bounded" : "bitwise") : "FAIL", b0, b1, b2, tc ? ", tensor-core bound" : "");
         }
         const size_t n = (size_t) n_q * NH * D;
         const auto r = down(out_ref, n), x = down(out_new, n), gr = down(gated_ref, n), gx = down(gated_new, n);
         size_t bad = 0, gbad = 0;
-        double maxd = 0;
+        double maxd = 0, maxg = 0, ref_max = 0;
         for (size_t i = 0; i < n; ++i) {
+            ref_max = std::max(ref_max, (double) std::fabs(r[i]));
             if (std::memcmp(&r[i], &x[i], 4) != 0) { ++bad; maxd = std::max(maxd, (double) std::fabs(r[i] - x[i])); }
-            if (std::memcmp(&gr[i], &gx[i], 4) != 0) ++gbad;
+            if (std::memcmp(&gr[i], &gx[i], 4) != 0) { ++gbad; maxg = std::max(maxg, (double) std::fabs(gr[i] - gx[i])); }
         }
-        if (bad || gbad) ++g_fail;
-        std::printf("%-34s mode %d cap %5d nq %d: %s (attn %zu / gated %zu of %zu differ, max |d| %.3g)\n", label, mode, cap,
-                    n_q, bad || gbad ? "FAIL" : "bitwise", bad, gbad, n, maxd);
+        // tensor-core rows are not the reference kernel's bits: bounded against it (fp16 operands, fp32 accumulation);
+        // the bitwise rows keep the memcmp
+        const double bound = kTcFrac * std::max(ref_max, 1e-6);
+        const bool ok = tc ? (maxd <= bound && maxg <= bound) : (bad | gbad) == 0;
+        if (!ok) ++g_fail;
+        char note[80];
+        note[0] = 0;
+        if (tc) std::snprintf(note, sizeof note, " (%.2g of max, bound %.0e)", std::max(maxd, maxg) / std::max(ref_max, 1e-30), kTcFrac);
+        std::printf("%-34s mode %d cap %5d nq %d: %s (attn %zu / gated %zu of %zu differ, max |d| %.3g%s)\n", label, mode, cap,
+                    n_q, ok ? (tc ? "bounded" : "bitwise") : "FAIL", bad, gbad, n, std::max(maxd, maxg), note);
         if (mode == 6) {
             const auto hq = down(q, n);
             auto deq = [&](int plane, size_t row, int d) {
@@ -272,11 +298,12 @@ void run_shape(int iters, const k::QsaShapes& s) {
                 }
             }
             q4_ref(NH, n_q, cap, w, hid, tb, hq, x, max_ref, max_error, rel_l2, ref_l2);
-            const bool ok = batch_diff == 0 && max_error <= 1e-5 * std::max(max_ref, 1e-6);
-            if (!ok) ++g_fail;
-            std::printf("   %s CPU: max abs %.3g | relative L2 %.3g | solo vs batched %zu differ | %s\n",
+            const double tol = tc ? kTcFrac * std::max(max_ref, 1e-6) : 1e-5 * std::max(max_ref, 1e-6);
+            const bool ok_cpu = batch_diff == 0 && max_error <= tol;
+            if (!ok_cpu) ++g_fail;
+            std::printf("   %s CPU: max abs %.3g | relative L2 %.3g | solo vs batched %zu differ | %s%s\n",
                         "NVFP4", max_error, std::sqrt(rel_l2 / std::max(ref_l2, 1e-30)), batch_diff,
-                        ok ? "ok" : "FAIL");
+                        ok_cpu ? "ok" : "FAIL", tc ? " (tensor-core bound)" : "");
         }
         if (bench) {
             cudaEvent_t e0, e1;
@@ -534,10 +561,13 @@ void run_shape(int iters, const k::QsaShapes& s) {
 
 int main(int argc, char** argv) {
     const int iters = argc > 1 ? std::atoi(argv[1]) : 200;
+    // the entries dispatch on the active shape: each geometry runs on the copy built for its head count
+    basalt::models::qwen4exp::active_shape_index_ref() = basalt::models::qwen4exp::kFlashShape;
     run_shape(iters, k::qsa_real_shapes());
+    basalt::models::qwen4exp::active_shape_index_ref() = basalt::models::qwen4exp::kA3bShape;
     k::QsaShapes s2048 = k::qsa_real_shapes();
     s2048.n_head = 16;
     run_shape(iters, s2048);
-    std::printf("%s\n", g_fail ? "qsa_dec_attn_parity: FAIL" : "qsa_dec_attn_parity: OK (bitwise)");
+    std::printf("%s\n", g_fail ? "qsa_dec_attn_parity: FAIL" : "qsa_dec_attn_parity: OK");
     return g_fail ? 1 : 0;
 }
