@@ -712,7 +712,7 @@ void bench(int ndev) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    std::setvbuf(stdout, nullptr, _IOLBF, 0);
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
     int ndev = 0;
     CK(cudaGetDeviceCount(&ndev));
     cudaDeviceProp p{};
