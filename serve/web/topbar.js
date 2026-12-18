@@ -140,8 +140,8 @@ const BTBar = (function () {
     return { power, sleep };
   }
 
-  /* the pack tag the bar shows beside the model id, from the serving pack's quantization */
-  const BAR_PACK_TAG = "FP8-Q8";
+  /* the pack tag the bar shows beside the model id: the quantization the running engine reports (live, so it follows the served pack) */
+  const packTag = e => { const q = e && typeof e.quant === "string" ? e.quant.trim() : ""; return q ? ` \u00b7 ${q}` : ""; };
 
   /* what the control shows: the model's name and a status word in the same line, in every state */
   function view() {
@@ -152,7 +152,7 @@ const BTBar = (function () {
     const none = models.length > 0 && !models.some(m => (m.status.value === "loaded" && m.parked_mib == null) || m.status.value === "loading");
     const busy = models.some(m => m.status.value === "loading" || m.status.value === "starting") || !!pending;
     const named = (models.find(m => m.status.value === "loading") || {}).id || eng.model || "";
-    const name = named ? `${named} · ${BAR_PACK_TAG}` : named;
+    const name = named ? `${named}${packTag(eng)}` : named;
     if (failed && Date.now() > failed.until) failed = null;
     let word = "", s = "", tip = "", icon = "";
     if (failed) { const f = ACT()[failed.path][1]; word = f; s = "offline"; tip = `${f}: ${failed.message}`; }
