@@ -65,8 +65,7 @@ float* d_alloc(size_t bytes) {
 }  // namespace
 
 int main() {
-    // the engine kernels build for sm_120 only; pick the first card that runs them (a peer Ada card would refuse
-    // the launch with cudaErrorNoKernelImageForDevice)
+    // the kernels build for this fork's target; pick the first card that runs them
     int n_gpus = 0;
     if (cudaGetDeviceCount(&n_gpus) != cudaSuccess) {
         std::printf("SKIP: no CUDA device\n");
@@ -76,7 +75,7 @@ int main() {
     for (int d = 0; d < n_gpus; ++d) {
         cudaDeviceProp prop{};
         if (cudaGetDeviceProperties(&prop, d) != cudaSuccess) continue;
-        if (prop.major == 12) {
+        if (prop.major == 8 && prop.minor == 6) {
             if (cudaSetDevice(d) != cudaSuccess) continue;
             have_device = true;
             break;
