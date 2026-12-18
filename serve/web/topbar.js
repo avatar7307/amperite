@@ -140,6 +140,9 @@ const BTBar = (function () {
     return { power, sleep };
   }
 
+  /* the pack tag the bar shows beside the model id, from the serving pack's quantization */
+  const BAR_PACK_TAG = "FP8-Q8";
+
   /* what the control shows: the model's name and a status word in the same line, in every state */
   function view() {
     if (!M) return { name: lastName, word: locked ? t("ui.locked") : seen ? t("ui.offline") : t("ui.connecting"), s: locked || seen ? "offline" : "idle", off: true, models: [] };
@@ -148,7 +151,8 @@ const BTBar = (function () {
     const up = M.startup && M.startup.state === "starting" ? M.startup : null;
     const none = models.length > 0 && !models.some(m => (m.status.value === "loaded" && m.parked_mib == null) || m.status.value === "loading");
     const busy = models.some(m => m.status.value === "loading" || m.status.value === "starting") || !!pending;
-    const name = (models.find(m => m.status.value === "loading") || {}).id || eng.model || "";
+    const named = (models.find(m => m.status.value === "loading") || {}).id || eng.model || "";
+    const name = named ? `${named} · ${BAR_PACK_TAG}` : named;
     if (failed && Date.now() > failed.until) failed = null;
     let word = "", s = "", tip = "", icon = "";
     if (failed) { const f = ACT()[failed.path][1]; word = f; s = "offline"; tip = `${f}: ${failed.message}`; }
@@ -231,7 +235,7 @@ const BTBar = (function () {
       + `<button type="button" class="mi" data-k="s:bench" data-act="bench"><span class="tx">${esc(t("topbar.bench"))}</span></button>`, t("topbar.share"));
   }
   function markup() {
-    if (locked && !M) return `<a class="brand" href="./" data-view="console" data-k="brand"><img src="web/mark.svg" alt=""><span class="wordmark">Basalt</span></a><span class="sep"></span><span class="locked">${esc(t("ui.locked"))}</span>`;
+    if (locked && !M) return `<a class="brand" href="./" data-view="console" data-k="brand"><img src="web/mark.svg" alt=""><span class="wordmark">Basalt v0.2.1</span></a><span class="sep"></span><span class="locked">${esc(t("ui.locked"))}</span>`;
     const v = view();
     if (v.name) lastName = v.name;
     const nm = v.name || (v.off ? lastName : "");
@@ -243,7 +247,7 @@ const BTBar = (function () {
     const modelBtn = `<button type="button" class="t btn q mdl" data-s="${v.icon || ""}" data-k="model" data-dd="model" aria-haspopup="dialog" aria-expanded="${open === "model"}"${v.off || !v.models.length ? " disabled" : ""}${v.tip ? ` title="${esc(v.tip)}"` : ""}>${name}${word}</button>`;
     const n = !v.off && v.count > 0 ? `<span class="cnt">${v.count}</span>` : "";
     const cur = p => p === page ? ' aria-current="page"' : "";
-    return `<a class="brand" href="./" data-view="console" data-k="brand"><img src="web/mark.svg" alt=""><span class="wordmark">Basalt</span></a><span class="sep"></span>`
+    return `<a class="brand" href="./" data-view="console" data-k="brand"><img src="web/mark.svg" alt=""><span class="wordmark">Basalt v0.2.1</span></a><span class="sep"></span>`
       + `<div class="dd"${open === "model" ? " data-open" : ""}>${modelBtn}${open === "model" ? modelPop(v) : ""}</div><span class="grow"></span>`
       + `<nav class="nav" aria-label="${esc(t("topbar.pages"))}"><a href="./" data-view="console"${cur("console")}>${esc(t("topbar.console"))}</a><a href="api-monitor" data-view="requests"${cur("requests")}>${esc(t("topbar.requests"))}${n}</a>`
       + `<button type="button" class="chatnav" data-act="chat" aria-expanded="${typeof BTChat !== "undefined" && !!BTChat && BTChat.isOpen()}" aria-controls="chat">${esc(t("topbar.chat"))}</button></nav>`
