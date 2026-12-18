@@ -7,6 +7,11 @@
 // (r + 7) % w as in the issue's measurement), and compares every FP32 value bit for bit.  It also runs the rows inside a
 // wider batch (700 rows, rows 0..511 unchanged) because a prompt chunk can be wider than one window.
 //
+// A shape whose wide product has no single cuBLAS algorithm valid at every width runs cublasGemmEx at every width
+// instead, and its bits may then differ between widths (the engine warns once when that happens).  The test asks
+// Gemm::width_pinned per shape and per type: pinned shapes compare bit for bit as above; unpinned ones compare within
+// a bound on accumulation noise and say so on their line.
+//
 // Geometries are the model's dense prompt products (gemm.hpp's callers): ssm_out / attn_output 2560 x 6144,
 // attn_k / attn_v 512 x 2560, attn_gate 6144 x 2560 and the shared expert's gate/up 640 x 2560, on random FP16 and
 // BF16 weights and activations.  Exit 77 without a CUDA device.
@@ -15,6 +20,7 @@
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -55,7 +61,7 @@ struct Geometry {
 int failures = 0;
 
 // Runs `batch_rows` rows placed as the callers of the product would, and compares the rows that also ran at WIDE.
-void check_width(basalt::prefill::Gemm& gemm, bool bf16, const Geometry& g, int64_t batch_rows,
+void check_width(basalt::prefill::Gemm& gemm, bool bf16, const Geometry& g, bool pinned, int64_t batch_rows,
                  const uint16_t* w, const std::vector<uint16_t>& wide_x,
                  const std::vector<float>& wide_y, uint16_t* x, float* y) {
     const int64_t N = g.N, K = g.K, ldy = N;
@@ -77,13 +83,15 @@ void check_width(basalt::prefill::Gemm& gemm, bool bf16, const Geometry& g, int6
 
     const int64_t rows = batch_rows <= WIDE ? batch_rows : WIDE;
     int64_t differing_rows = 0, differing_values = 0;
-    double worst = 0.0;
+    double worst = 0.0, max_ref = 0.0;
     for (int64_t r = 0; r < rows; r++) {
         const int64_t dst = batch_rows <= WIDE ? (r + 7) % batch_rows : r;
         int64_t row_diff = 0;
         for (int64_t c = 0; c < N; c++) {
             const float a = wide_y[(size_t) r * ldy + (size_t) c];
             const float b = got[(size_t) dst * ldy + (size_t) c];
+            const double m = a < 0.0f ? -(double) a : (double) a;
+            if (m > max_ref) max_ref = m;
             if (std::memcmp(&a, &b, sizeof(float)) != 0) {
                 differing_values++;
                 row_diff++;
@@ -93,15 +101,26 @@ void check_width(basalt::prefill::Gemm& gemm, bool bf16, const Geometry& g, int6
         }
         if (row_diff) differing_rows++;
     }
-    std::printf("  %-10s N=%lld K=%lld T=%lld vs %lld: differing rows %lld/%lld, values %lld/%lld, worst |diff| %.3g\n",
+    std::printf("  %-10s N=%lld K=%lld T=%lld vs %lld: differing rows %lld/%lld, values %lld/%lld, worst |diff| %.3g%s\n",
                 g.name, (long long) N, (long long) K, (long long) WIDE, (long long) batch_rows,
                 (long long) differing_rows, (long long) rows, (long long) differing_values,
-                (long long) rows * N, worst);
-    if (differing_values) failures++;
+                (long long) rows * N, worst, pinned ? "" : "   (shape unpinned: bounded)");
+    if (pinned) {
+        if (differing_values) failures++;
+    } else {
+        // An unpinned shape's widths run different cuBLAS algorithms: what differs is accumulation order, bounded
+        // relative to the product's own scale.  A structural error is off by orders of magnitude more.
+        const double bound = 1e-3 * std::max(max_ref, 1.0);
+        if (worst > bound) failures++;
+    }
 }
 
 void run_geometry(basalt::prefill::Gemm& gemm, bool bf16, const Geometry& g) {
     const int64_t N = g.N, K = g.K, ldy = N;
+    const bool pinned = gemm.width_pinned(bf16, N, K, ldy);
+    if (!pinned)
+        std::printf("  %-10s N=%lld K=%lld: no pinned algorithm at every width - cublasGemmEx runs each, bounded compare\n",
+                    g.name, (long long) N, (long long) K);
     std::vector<uint16_t> weights((size_t) K * N), wide_x((size_t) K * WIDE);
     for (auto& v : weights) v = bf16 ? to_bf16(next_value()) : to_f16(next_value());
     for (auto& v : wide_x) v = bf16 ? to_bf16(next_value()) : to_f16(next_value());
@@ -125,8 +144,8 @@ void run_geometry(basalt::prefill::Gemm& gemm, bool bf16, const Geometry& g) {
     uint64_t hash = 1469598103934665603ull;   // the wide product's bits, to compare two builds of a kernel
     for (float v : wide_y) { uint32_t u; std::memcpy(&u, &v, sizeof u); hash = (hash ^ u) * 1099511628211ull; }
     std::printf("  %-10s T=%lld product hash %016llx\n", g.name, (long long) WIDE, (unsigned long long) hash);
-    for (int64_t rows : NARROW) check_width(gemm, bf16, g, rows, w, wide_x, wide_y, x, y);
-    check_width(gemm, bf16, g, WIDER, w, wide_x, wide_y, x, y);
+    for (int64_t rows : NARROW) check_width(gemm, bf16, g, pinned, rows, w, wide_x, wide_y, x, y);
+    check_width(gemm, bf16, g, pinned, WIDER, w, wide_x, wide_y, x, y);
 
     cudaFree(w);
     cudaFree(x);
@@ -159,9 +178,11 @@ int main(int argc, char** argv) {
         for (const Geometry& g : geometries) run_geometry(gemm, bf16, g);
     }
     if (failures) {
-        std::printf("prefill width: %d batch(es) differ from the %lld-row run\n", failures, (long long) WIDE);
+        std::printf("prefill width: %d batch(es) differ from the %lld-row run beyond their check\n", failures,
+                    (long long) WIDE);
         return 1;
     }
-    std::printf("prefill width: every row matches the %lld-row run bit for bit\n", (long long) WIDE);
+    std::printf("prefill width: every shape matches the %lld-row run (pinned bit for bit, unpinned within bound)\n",
+                (long long) WIDE);
     return 0;
 }

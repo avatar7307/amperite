@@ -545,6 +545,12 @@ void Gemm::bf16(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64
     product(CUDA_R_16BF, X, W, Y, T, N, K, ldy, beta, "cublasGemmEx");
 }
 
+bool Gemm::width_pinned(bool bf16, int64_t N, int64_t K, int64_t ldy) {
+    if (N <= kThinMaxN && K % TH_BK == 0) return true;   // our own kernel at every width, cuBLAS not in the path
+    if (ldy <= 0) ldy = N;
+    return pinned(bf16 ? CUDA_R_16BF : CUDA_R_16F, N, K, ldy, ws_bytes_).ok;
+}
+
 void Gemm::product(int type, const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64_t N, int64_t K, int64_t ldy,
                    float beta, const char* what) {
     if ((type == CUDA_R_16BF || type == CUDA_R_16F) && thin_fits(X, W, N, K, beta)) {

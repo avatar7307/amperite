@@ -68,6 +68,12 @@ public:
     void f16(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64_t N, int64_t K, int64_t ldy = 0,
              float beta = 0.0f);
 
+    /// True when products of this shape run one pinned cublasLt algorithm at every chunk width, so a token's bits do
+    /// not depend on the width (#132).  False: the shape has no such algorithm on this card — every width runs
+    /// cublasGemmEx and its bits may differ between widths (the engine warns once when that happens).  Products of at
+    /// most 256 rows run a kernel of ours at every width and need no pin.
+    bool width_pinned(bool bf16, int64_t N, int64_t K, int64_t ldy = 0);
+
     /// W given as native GGUF blocks of `ggml_type`, X in FP16: Q8_0 through `q8_multi`, any other type dequantized to
     /// FP16 in the scratch against X.  A BF16 W (type 30) stays BF16: `bf16_x16`.
     void native(const uint16_t* X, int ggml_type, const void* W_blocks, float* Y, int64_t T, int64_t N, int64_t K,
