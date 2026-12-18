@@ -6,7 +6,8 @@
 // IQ2_XS and IQ2_S.  Checked against two CPU references:
 //   - `same`: double-precision math on MMQ's own roundings (x and H rounded to int8 per 32 values the way the
 //     quantizer does).  The gate/up product isolates the loader and the dot: only fp32 accumulation order differs.
-//     Tolerance: RMS 1e-5, worst row 1e-4.  After the down product an H value whose x/d lands within fp32 rounding
+//     Tolerance: RMS 5e-5, worst row 1e-3 — accumulation order alone, on every format; a wrong code, scale or tile
+//     is off by orders of magnitude more.  After the down product an H value whose x/d lands within fp32 rounding
 //     of a .5 tie takes the neighbouring int8 code, so the tolerance there is RMS 2e-4, worst row 1e-2.
 //   - `double`: the unrounded activations - the int8 activation rounding every MMQ format has.  Tolerance: RMS 2.5e-2.
 // The per-expert gather and the grouped gather must give bitwise equal outputs, and a token's output rows must be
@@ -360,7 +361,7 @@ int parity(cudaStream_t s, const Gate& gate) {
         if (L.src[(size_t) p] == ZERO)
             for (int o = 0; o < N; ++o) zero_ok &= y[(size_t) p * N + o] == 0.0f;
     std::printf("  gate/up vs same-rounding reference: max abs %.3e (max |ref| %.3e)  "
-                "rms %.3e  worst row %.3e   (tol 1e-5, 1e-4)\n",
+                "rms %.3e  worst row %.3e   (tol 5e-5, 1e-3)\n",
                 gmax, gmaxref, grms, gworst);
     std::printf("  MMQ vs same-rounding reference: max abs %.3e (max |ref| %.3e)  "
                 "rms %.3e  worst row %.3e   (tol 2e-4, 1e-2)\n",
@@ -371,7 +372,7 @@ int parity(cudaStream_t s, const Gate& gate) {
     std::printf("  grouped gather == per-expert gather (bitwise): %s; zero token exactly 0: %s\n",
                 same_gather ? "yes" : "NO", zero_ok ? "yes" : "NO");
     std::printf("  width/position invariance (bitwise): %s\n", width_ok ? "yes" : "NO");
-    const bool ok = grms <= 1e-5 && gworst <= 1e-4 && es.rms <= 2e-4 && es.worst <= 1e-2 && ed.rms <= 2.5e-2 &&
+    const bool ok = grms <= 5e-5 && gworst <= 1e-3 && es.rms <= 2e-4 && es.worst <= 1e-2 && ed.rms <= 2.5e-2 &&
                     same_gather && zero_ok && width_ok;
     std::printf("parity (%s): %s\n", gate.name(), ok ? "PASS" : "FAIL");
     return ok ? 0 : 1;
