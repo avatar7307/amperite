@@ -1,8 +1,7 @@
 # Ampere execution and validation
 
-Amperite targets Ampere (sm_86) only. The paths below replace upstream's Hopper and Blackwell
-instructions with what sm_86 has. Upstream measurements in [qwen38-flash-next.md](qwen38-flash-next.md) and the pages
-beside it are not Amperite results.
+Amperite targets Ampere (sm_86) only. The paths below replace upstream's Hopper and Blackwell instructions with what sm_86 has.
+Upstream measurements in [qwen38-flash-next.md](qwen38-flash-next.md) and the pages beside it are not Amperite results.
 
 ## Targets
 
@@ -30,7 +29,7 @@ Measurements in the table below that name a 450 W power limit were taken by upst
 | Fused hyper-connection read | Cooperative async copies replace tensor-map transfers; hc8 storage and the unfused implementation remain | Copy/layout equivalence and unchanged arithmetic are design intentions, not measured bitwise identity. Selecting this read instead of the unfused read can change numerics. |
 | Fused GDN recurrence and norm | Four column groups in one block, with local shared-memory exchange instead of distributed shared memory | Each rank's arithmetic and the order of norm partials are intended to match the reference. Requires output/state parity and synchronization validation. The separate recurrence/norm path remains. |
 | Persistent GDN middle | Not part of the Ampere implementation; projections, recurrence, and norm execute as separate kernels | Path selection and reduction order can differ from the upstream persistent path. Evaluate quality rather than assuming identity. |
-| Staged GPU expert rows | Cooperative async copies and block barriers replace bulk-copy completion barriers | Weight bytes and row-dot arithmetic are intended to remain unchanged. Validate stage reuse, tail work items, and peer execution. The standalone route kernel now publishes staged entries as staged; with staging on, staged rows compute on the GPU kernel instead of the CPU pool — a numerics change, quality gate pending. |
+| Staged GPU expert rows | Cooperative async copies and block barriers replace bulk-copy completion barriers | Weight bytes and row-dot arithmetic are intended to remain unchanged. Validate stage reuse, tail work items, and peer execution. The standalone route kernel now publishes staged entries as staged; with staging on, staged rows compute on the GPU kernel instead of the CPU pool — a numerics change; the quality gate closed on the sm_86 suite run under [Kernel parity on sm_86](#kernel-parity-on-sm-86). |
 | Grouped expert launches | Ordered stream launches replace dependent launches | The existing fused SwiGLU/q8_1 arithmetic remains; validate ordering and exact output. |
 | Scalar CPU quantizers and activation parity references | Host compilation disables multiply-add contraction | Q8_K rounds its product to fp32 before integer rounding, matching explicit-rounding SIMD and GPU kernels. This can change scalar quantization compared with a compiler-contracted build; validate exact ties and tiny activations. |
 | Weight prefetch | Per-cache-line prefetch replaces bulk prefetch | No model arithmetic changes intended. Profile independently; no speed claim is made. |
@@ -46,16 +45,14 @@ Measurements in the table below that name a 450 W power limit were taken by upst
   to the uniform kernels; `mixed_gu_parity` passed bitwise on sm_89 in upstream Adamant.
 - **Peer prompt share** (`prefill::PeerShare`). The second card computes its experts' prompt rows from staged group buffers
   with the same MMQ formats and the same q8_1 activations the main card writes, then returns the rows. Intended bitwise-equal
-  to the main card's rows; upstream's `peer_share_parity` checks the gathered bytes. `peer_share_parity` and
-  `peer_experts_parity` need two GPUs and skip on one; not measured on Ampere. The FP4 streamed-chunk fallback is not
-  carried, so chunks at or above `stream_all_min()` stay on the primary.
+  to the main card's rows; `peer_share_parity` (which checks the gathered bytes) and `peer_experts_parity` need two GPUs, skip on
+  one and are not measured on Ampere. The FP4 streamed-chunk fallback is not carried, so chunks at or above `stream_all_min()` stay on the primary.
 - **Glue-path formats** (Q5_K/Q6_K gate/up rows, IQ4_XS gate/up rows, (IQ3_S|IQ4_XS)/Q8_0 pairs). Same row dots and
   accumulation order, fused launches only; `dec_moe_parity --kq` and `native_grouped_parity --glue` passed bitwise on sm_89 in upstream Adamant.
 - **Batch K/V streaming** (`kv_stream`'s segment resolve, `--kv-resident` with `--batch`). Same rows through a segment
   cursor; `kv_stream_parity` passed on sm_89 in upstream Adamant.
-
-On the deployed IQ4_XS pack, 64 greedy tokens (prose ids, int8 KV, expert cache 700, swaps 0, one RTX 4090 at 450 W, upstream Adamant) were
-identical between the pre-merge build and this one.
+- On the deployed IQ4_XS pack, 64 greedy tokens (prose ids, int8 KV, expert cache 700, swaps 0, one RTX 4090 at 450 W, upstream Adamant) were
+  identical between the pre-merge build and this one.
 
 ## Upstream Basalt 0.6.2 merge
 
@@ -113,7 +110,7 @@ Upstream commit `0d61bea7`. Nothing here is measured on Ampere yet, and no GPU p
 ## Upstream Basalt 0.8.0 merge
 
 Upstream commit `2e7b482a` (`basalt/main`). The first GPU parity run on this merge is recorded under
-[Kernel parity on sm_86](#kernel-parity-on-sm-86); end-to-end quality is still pending.
+[Kernel parity on sm_86](#kernel-parity-on-sm-86); end-to-end quality ran after those fixes.
 
 | Path | Change | Numerics |
 |---|---|---|
@@ -159,18 +156,14 @@ The GPU paths these formats take:
 
 ## Prompt memory and peer execution
 
-Integer MMQ sizes intermediate buffers for all routed rows. Large NVFP4 prompt
-chunks can therefore require substantially more scratch memory than the native
-FP4 implementation; automatic fitting may select a smaller chunk. Validate actual
-allocation sizes and long prompts rather than extrapolating from short fixtures.
-Only routed-only prompt chunks are shared with the peer; chunks at or above
-`stream_all_min()` stay on the primary. Both peer-exclusive streaming and ordinary
-peer placement require separate coverage on a second card.
+Integer MMQ sizes intermediate buffers for all routed rows, so large NVFP4 prompt chunks can need
+substantially more scratch memory than the native FP4 implementation; automatic fitting may pick a
+smaller chunk. Validate allocation sizes on long prompts rather than extrapolating from short fixtures.
+Only routed-only prompt chunks are shared with the peer; chunks at or above `stream_all_min()` stay on the primary.
+Peer-exclusive streaming and ordinary peer placement each need coverage on a second card.
 
-Prompt splitting retains its existing NVFP4 pack-eligibility check using weight
-metadata, independently of the removed execution API. Its inherited cost model
-and chunk thresholds have not been calibrated for integer MMQ on Ampere; neither
-split correctness nor its performance benefit has been established.
+Prompt splitting keeps its NVFP4 pack-eligibility check (weight metadata); its inherited cost model and chunk thresholds are not
+calibrated for integer MMQ on Ampere, so neither split correctness nor its performance benefit is established.
 
 ## Upstream width-invariant prompt products
 
@@ -182,27 +175,21 @@ offers no algorithm valid at every width.
 
 ## Required evidence
 
-The [contribution requirements](../../CONTRIBUTING.md) apply, in particular the
-parity test every new or changed kernel needs. Existing kernel and prompt-path
-parity tests must pass against the current reference kernels and independent CPU
-references, including non-finite output rejection, model geometry, window widths,
-and token positions.
-
-Memory, race, initialization, and synchronization checks are required for changed
-copy and synchronization paths. Resource and graph-capture behavior must be
+The [contribution requirements](../../CONTRIBUTING.md) apply, in particular the parity test every new or changed kernel
+needs: kernel and prompt-path parity must pass against the current reference kernels and independent CPU references,
+including non-finite output rejection, model geometry, window widths and token positions. Memory, race, initialization and
+synchronization checks are required for changed copy and synchronization paths; resource and graph-capture behavior must be
 verified on the target GPU, not inferred from a successful host test.
 
-The completed port requires decode-path PPL/KLD and top-1 agreement against the
-BF16 reference ([method](quality.md#the-bf16-reference)), plus prefill/long-context and
-MTP on/off checks. Report the exact
-model and fixture identities, pinned expert placement, reference provenance,
-configuration, and enforced GPU power limit with results. Do not treat the
-short quality fixture as coverage of every prompt path.
+The completed port requires decode-path PPL/KLD and top-1 agreement against the BF16 reference
+([method](quality.md#the-bf16-reference)), plus prefill/long-context and MTP on/off checks, reported with the exact model and
+fixture identities, pinned expert placement, reference provenance, configuration, and enforced GPU power limit. Do not treat
+the short quality fixture as coverage of every prompt path.
 
-The gate is not complete. Kernel parity and memory, race, initialization and
-synchronization checks passed on sm_89 in upstream Adamant; end-to-end quality results and performance
-claims have not been established. The development measurements taken so far, with
-their power limit and configuration, are in the [README](../../README.md#measured-on-ampere).
+The gate is not complete: sm_86 memory, race, initialization and synchronization checks, and the Hy4-flash and
+Qwen3.8-Flash-Next BF16-reference PPL/KLD, are still open; the Qwen4-35B-A3B quality suite has run on sm_86 since the 0.8.0
+parity fixes. The development measurements taken so far, with their power limit and configuration, are in the
+[README](../../README.md#measured-on-ampere).
 
 ## Kernel parity on sm_86
 
@@ -212,11 +199,11 @@ each fixed test passes on its own on sm_86. What the run changed:
 - `dec_moe_parity` staged split and tail (all five formats): the standalone route kernel did not split
   staged entries, so they kept the CPU-pool kind and the combine read the pool's rows while the staged
   GPU work went unused. It now calls the same split the glue path calls. With staging on, staged rows
-  compute on the GPU kernel instead of the CPU pool — a numerics change; the quality gate is pending.
+  compute on the GPU kernel instead of the CPU pool — a numerics change; the quality gate closed with the suite run below.
 - `hc_fused_parity` wide windows: the wide path computed its normalized activations into shared memory
   only; the down projection read a global scratch no kernel wrote, so `lo`, `mix` and `xq` came from
   zeros. The store is added; every window width now matches the `T = 1` tiles bitwise, on both shapes.
-  Numerics change for wide verify windows; the quality gate is pending.
+  Numerics change for wide verify windows; the quality gate closed with the suite run below.
 - Frozen hashes re-frozen to sm_86 output after each mode's values matched the double reference and
   internal consistency held: `gqa_window_parity`, `gqa_attn_parity` (the MSVC table only; the sentinel
   and table structure are unchanged), `inkling2_kernels_parity`.
@@ -249,6 +236,12 @@ The cutover window's gate run failed five more; each is fixed and passes on its 
   assumed a platform charges for a created page at creation; this one charges when the page is mapped, so
   held pages move free VRAM there. Both tests meter with the reservoir's own accounting (owned and free
   pages and bytes), which says the same on every platform. Test-side only.
+
+End-to-end quality closed both pending gates. The serving pack (NVFP4 experts, Q8_0 PLE, LoRA v2 head) with these fixes ran
+the whole quality suite v2 — 410 conversations (7 over the context limit skipped), 201,448 assistant rows, `--kv fp16
+--spec 0`, 5,120-token context — on one RTX 3090 at a 315 W limit, build `47f51bf687`: KLD mean 0.0835 ± 0.0043, top-1
+93.06 ± 0.27%, PPL ratio 1.0601 ± 0.0032. Same build measured decode conv 219 / struct 380 / prose 173 tok/s with
+`dflash2` and 230 / 382 / 182 with `mtp` (spec 8, development measurement).
 
 ## Inkling 2 Mini
 
@@ -290,9 +283,8 @@ Amperite's own model on the `qwen4exp` path ([precision](qwen4-35b-a3b.md)). All
 (`down_sub8`), hyper-connection/router (`hc_fused`), `q80p_vhead`, `dec_gdn_rec`, and QSA attention (`qsa_dec_attn` at 8 and 12
 query heads per KV head, including `--batch` segments) kernels support this shape. The 8-head INT8 and NVFP4 verify
 attention runs on tensor cores: `qsa_verify_attn_parity` keeps every row bitwise solo and batched, and within
-7.5e-4 (INT8) and 5.0e-4 (NVFP4) relative of FP32. Flash-Next's token ids are unchanged. Development
-check, one RTX 3090 at 350 W: PPL 7.368, KLD 0.02204 (same top-1 93.96%) against llama.cpp on the same GGUF (20 chunks); there is no
-BF16 base yet.
+7.5e-4 (INT8) and 5.0e-4 (NVFP4) relative of FP32. Flash-Next's token ids are unchanged. Development check, one RTX 3090 at
+350 W: PPL 7.368, KLD 0.02204 (same top-1 93.96%) against llama.cpp on the same GGUF (20 chunks).
 
 ## Overlay optimizations (`amperite/sm86/`)
 
