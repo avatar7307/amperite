@@ -172,18 +172,16 @@ int main() {
         const auto same = [&] {
             return r.cells() == plain.cells() && r.mapped_bytes() == plain.mapped_bytes() && r.grow_bytes(8 * kGrid) == plain.grow_bytes(8 * kGrid);
         };
-        const auto near = [](size_t x, size_t y) { return (x > y ? x - y : y - x) <= (4u << 20); };
-        const auto free_beside = [&] { return free_vram() + (size_t) plain.mapped_bytes(); };   // the free VRAM without `plain`'s cells
         if (!r.map(kGrid, err) || !plain.map(kGrid, err) || !same()) return fail("map before the floor", err);
         if (res.owned_bytes() != r.mapped_bytes() || res.free_bytes() != 0) return fail("the arena's pages are the reservoir's");
         const uint64_t floor = r.bytes_for(4 * kGrid);
         if (!res.hold(floor, gran, basalt::core::vmm_page_source(), err)) return fail("hold the floor", err);
         if (res.owned_bytes() != floor || res.free_bytes() != floor - r.mapped_bytes()) return fail("the cells backed before count toward the floor");
-        // inside the floor
-        const size_t held = free_beside();
+        // inside the floor: the grow takes held pages and creates none.  The reservoir's own accounting is the meter,
+        // because Windows deducts a page from free VRAM when the page is mapped, not when it is created.
         const uint64_t b1 = (uint64_t) kGrid / kPage * page_bytes[0];
         if (cudaMemset(r.array(0), 0x77, (size_t) b1) != cudaSuccess) return fail("fill under the floor");
-        if (!r.map(4 * kGrid, err) || res.free_bytes() != 0 || !near(free_beside(), held)) return fail("a grow inside the floor takes no device memory", err);
+        if (!r.map(4 * kGrid, err) || res.free_bytes() != 0 || res.owned_bytes() != floor) return fail("a grow inside the floor takes no device memory", err);
         if (!all(r.array(0), b1, 0x77) || !all(r.array(0) + b1, 3 * b1, 0)) return fail("old cells kept, new ones zero under the floor");
         if (cudaMemset(r.array(0), 0x33, (size_t) (4 * b1)) != cudaSuccess) return fail("fill the floor");
         if (!plain.map(4 * kGrid, err) || !same()) return fail("the same cells as without a reservoir", err);
@@ -196,17 +194,21 @@ int main() {
         // the same cuts, and the floor is never undercut: its pages come back to it, the rest go to the driver
         for (const int64_t cut : {5 * kGrid + 1, 3 * kGrid, kGrid + 1, (int64_t) 0}) {
             if (r.unmap_bytes(cut) != plain.unmap_bytes(cut)) return fail("the same unmap_bytes with a reservoir");
-            const size_t f0 = free_beside();
             const uint64_t gone = r.unmap_bytes(cut), above = r.mapped_bytes() > floor ? std::min(gone, r.mapped_bytes() - floor) : 0;
+            const uint64_t owned0 = res.owned_bytes();
             if (!r.unmap(cut, err)) return fail("unmap with a reservoir", err);
-            if (!near(free_beside(), f0 + above)) return fail("only the pages above the floor go back to the driver");
+            // the reservoir's accounting is the meter: exactly the pages above the floor go back to the driver, and
+            // the floor's pages stay owned however deep the cut goes.  Free VRAM cannot tell an unmapped owned page
+            // from a released one on every platform, so it is not the meter here.
+            if (owned0 - res.owned_bytes() != above) return fail("only the pages above the floor go back to the driver");
             if (!plain.unmap(cut, err) || !same()) return fail("the same cut with a reservoir", err);
             if (res.owned_bytes() != std::max(floor, r.mapped_bytes()) || res.free_bytes() != res.owned_bytes() - r.mapped_bytes())
                 return fail("the floor is whole after a cut");
         }
-        if (res.free_bytes() != floor || !near(free_beside(), held)) return fail("the floor stays held with nothing backed");
+        // the floor's own accounting is the meter here too: held, whole, nothing backed
+        if (res.free_bytes() != floor || res.owned_bytes() != floor) return fail("the floor stays held with nothing backed");
         // the floor's pages again: they held 0x33, and read zero
-        if (!r.map(4 * kGrid, err) || !all(r.array(0), 4 * b1, 0) || !near(free_beside(), held)) return fail("a page taken again is zero", err);
+        if (!r.map(4 * kGrid, err) || !all(r.array(0), 4 * b1, 0) || res.free_bytes() != 0) return fail("a page taken again is zero", err);
     }
     std::puts("kv arena: whole pages backed and zeroed on demand, given back past the cut, addresses fixed, mappings "
               "on a grid, a floor's pages kept");

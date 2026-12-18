@@ -87,14 +87,14 @@ int main() {
     // reuse, and a trim gives them back to the floor first
     {
         using basalt::core::KvReservoir;
-        const auto free_mib = [] { size_t f = 0, t = 0; cudaMemGetInfo(&f, &t); return (int64_t) (f >> 20); };
         KvReservoir res;
         ElasticArray b, c;
         check(res.hold(8 * gran, gran, basalt::core::vmm_page_source(), err), "the floor is held");
         check(b.open(gran * 20, err, 1) && c.open(gran * 20, err, 1), "open two arrays");
-        const int64_t f0 = free_mib();
         check(b.ensure(gran * 6, 0, err, nullptr, &res) && b.backed() == gran * 6 && res.free_pages() == 2, "an ensure takes the floor's pages");
-        check(std::llabs(free_mib() - f0) <= 8, "free VRAM does not move inside the floor");
+        // the pages came from the floor: none created above it.  Free VRAM is not the meter here: Windows deducts a
+        // page from it when the page is mapped, not when it is created, so held pages move it on that platform.
+        check(res.owned_pages() == 8, "an ensure inside the floor creates no page");
         std::vector<uint8_t> ones(gran * 6, 0x5a);
         check(cudaMemcpy(b.data(), ones.data(), ones.size(), cudaMemcpyHostToDevice) == cudaSuccess, "write the pages");
         check(c.ensure(gran * 5, 0, err, nullptr, &res) && c.backed() == gran * 5 && res.owned_pages() == 11, "past the floor pages are created");
