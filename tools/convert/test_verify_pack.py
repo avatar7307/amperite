@@ -54,6 +54,27 @@ def run_verify(pack: Path, gguf, workers: int = 1) -> tuple[bool, str]:
     return ok, buf.getvalue()
 
 
+class DroppedLayersTest(unittest.TestCase):
+    def test_dropped_layer_tensors_leave_the_source(self):
+        from types import SimpleNamespace
+        meta = {"qwen4exp.block_count": 41, "qwen4exp.nextn_predict_layers": 1}
+        src = SimpleNamespace(
+            files=[SimpleNamespace(metadata=meta)],
+            where={"blk.0.attn_q.weight": 1, "blk.39.ffn_down_exps.weight": 2, "blk.40.attn_q.weight": 3,
+                   "blk.400.x": 4, "mtp.0.x": 5},
+            short={"blk.40.attn_q.weight", "blk.39.ffn_down_exps.weight"})
+        arch = convert.A.for_architecture("qwen4exp")
+        dropped = verify_pack.skip_dropped_layers(src, arch)
+        self.assertEqual(dropped, [40])
+        self.assertEqual(set(src.where), {"blk.0.attn_q.weight", "blk.39.ffn_down_exps.weight", "blk.400.x", "mtp.0.x"})
+        self.assertEqual(src.short, {"blk.39.ffn_down_exps.weight"})
+        # a model without next-n layers keeps every source tensor
+        src2 = SimpleNamespace(files=[SimpleNamespace(metadata={"qwen4exp.block_count": 40})],
+                               where={"blk.39.ffn_down_exps.weight": 1}, short=set())
+        self.assertEqual(verify_pack.skip_dropped_layers(src2, arch), [])
+        self.assertEqual(set(src2.where), {"blk.39.ffn_down_exps.weight"})
+
+
 class BytesEqualHelperTest(unittest.TestCase):
     def test_bytes_equal_sizes_alignments_and_multi_chunk(self):
         rng = np.random.default_rng(10)

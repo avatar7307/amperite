@@ -109,6 +109,16 @@ def parse_index(text: bytes) -> dict:
     return out
 
 
+def skip_dropped_layers(src, arch) -> list[int]:
+    """Leave out the source tensors of layers the converter leaves out of the pack (the next-n block)."""
+    dropped = arch.dropped_layers(src.files[0].metadata)
+    if dropped:
+        pref = tuple(f"blk.{l}." for l in dropped)
+        src.where = {n: e for n, e in src.where.items() if not n.startswith(pref)}
+        src.short = {n for n in src.short if not n.startswith(pref)}
+    return dropped
+
+
 def verify(pack: str, first_gguf, workers: int = 16) -> bool:
     if "quantized_from" in json.loads(ModelFile(pack).read("meta")):
         import hy4flash_bf16
@@ -140,6 +150,9 @@ def verify(pack: str, first_gguf, workers: int = 16) -> bool:
     src = S.SourceModel(paths, own, size_of=lambda name, t: arch.own_section_bytes(name, t))
     # The pack names tensors as the converter saw them, after the arch split any the GGUF writes fused.
     arch.split_source(src, {k: v for g in src.files for k, v in g.metadata.items()})
+    dropped = skip_dropped_layers(src, arch)
+    if dropped:
+        print(f"  note: layers {dropped} (the GGUF's next-n block) are left out of the pack", flush=True)
     # Pre-warm shard memmaps on the main thread so worker threads only read src._maps.
     for name, (_, _, p) in src.where.items():
         if name not in src.short and p not in src._maps:
