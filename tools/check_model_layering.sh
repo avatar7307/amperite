@@ -61,6 +61,8 @@ if [[ -n "${hits}" ]]; then
 fi
 
 # 6. targets, names and token ids: see the script
-python3 tools/check_model_layering.py || status=1
+py=python3
+python3 -c '' 2>/dev/null || py=python   # the Windows Store stub answers for python3 and fails
+"$py" tools/check_model_layering.py || status=1
 
 exit ${status}

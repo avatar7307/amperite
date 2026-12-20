@@ -10,6 +10,7 @@ allow=tools/cu_includes.allow
 declare -A allowed
 while read -r path inc; do
   [[ -z "${path}" || "${path}" == \#* ]] && continue
+  path="${path%$'\r'}"; inc="${inc%$'\r'}"   # a CRLF checkout: the line ending is not part of a field
   allowed["${path} ${inc}"]=1
 done < "${allow}"
 
