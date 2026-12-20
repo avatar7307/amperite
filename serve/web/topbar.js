@@ -143,6 +143,17 @@ const BTBar = (function () {
   /* the pack tag the bar shows beside the model id: the quantization the running engine reports (live, so it follows the served pack) */
   const packTag = e => { const q = e && typeof e.quant === "string" ? e.quant.trim() : ""; return q ? ` \u00b7 ${q}` : ""; };
 
+  /* the engine detail the badge shows after the pack tag: the build, the commit and the running config, each read live
+     from the engine's own report, so a new binary, pack or setting shows here without an edit; missing fields are skipped */
+  const engineDetail = e => {
+    const parts = [];
+    if (e && e.version) parts.push(/^v/.test(String(e.version)) ? String(e.version) : `v${e.version}`);
+    if (e && e.commit && e.commit !== "unknown") parts.push(String(e.commit));
+    if (e && e.kv) parts.push(`kv ${e.kv}`);
+    if (e && isNum(e.max_context) && e.max_context > 0) parts.push(`ctx ${kt(e.max_context)}`);
+    return parts.length ? ` \u00b7 ${parts.join(" \u00b7 ")}` : "";
+  };
+
   /* what the control shows: the model's name and a status word in the same line, in every state */
   function view() {
     if (!M) return { name: lastName, word: locked ? t("ui.locked") : seen ? t("ui.offline") : t("ui.connecting"), s: locked || seen ? "offline" : "idle", off: true, models: [] };
@@ -153,6 +164,9 @@ const BTBar = (function () {
     const busy = models.some(m => m.status.value === "loading" || m.status.value === "starting") || !!pending;
     const named = (models.find(m => m.status.value === "loading") || {}).id || eng.model || "";
     const name = named ? `${named}${packTag(eng)}` : named;
+    // the engine detail rides along only when a model is named and one is loaded; the badge's name stays first so a
+    // tight bar ellipses the detail tail, never the name (the wordmark and nav are flex:none and never move)
+    const detail = (named && !none) ? engineDetail(eng) : "";
     if (failed && Date.now() > failed.until) failed = null;
     let word = "", s = "", tip = "", icon = "";
     if (failed) { const f = ACT()[failed.path][1]; word = f; s = "offline"; tip = `${f}: ${failed.message}`; }
@@ -169,7 +183,7 @@ const BTBar = (function () {
     // two or more loaded (a model parked in RAM is not): the bar counts them instead of naming one
     const n = models.filter(m => m.status.value === "loaded" && m.parked_mib == null).length;
     return { name: none ? "" : n > 1 ? t("topbar.modelsLoaded", { n }) : name, word, s, tip, icon, models, live, busy, none, off: false,
-             count: ((live.slots || {}).active) || 0 };
+             count: ((live.slots || {}).active) || 0, detail };
   }
 
   /* what the Bench panel and card show: the loaded model, the cards, the host and the engine build */
@@ -239,7 +253,10 @@ const BTBar = (function () {
     const v = view();
     if (v.name) lastName = v.name;
     const nm = v.name || (v.off ? lastName : "");
-    const name = nm ? `<span class="mn${v.off ? " off" : ""}">${esc(nm)}</span>` : v.off ? "" : `<span class="mn off">${esc(t("topbar.selectModel"))}</span>`;
+    // the engine detail rides in its own dim span after the name, so the name extraction (and the name itself) is never
+    // displaced by the detail; when the bar is tight the badge ellipses the detail tail first
+    const det = v.off ? "" : (v.detail || "");
+    const name = nm ? `<span class="mn${v.off ? " off" : ""}">${esc(nm)}${det ? `<span class="engd">${esc(det)}</span>` : ""}</span>` : v.off ? "" : `<span class="mn off">${esc(t("topbar.selectModel"))}</span>`;
     // asleep reads as an icon, ready as the picker's green outline (the word stays as the label); every other state keeps its word
     const word = v.icon === "ready" ? `<span class="sr">${esc(v.word)}</span>`
       : v.icon ? `<span class="stx ic" data-s="${v.s}" role="img" aria-label="${esc(v.word)}" title="${esc(v.word)}">${ICON[v.icon]}</span>`

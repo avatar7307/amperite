@@ -59,7 +59,8 @@ const ctx = {
 };
 // topbar.js, lock.js and the console's three files (which it needs: the stream, the best-read rule, the bar) run as one script. The console's
 // files are wrapped (their code sits between the wrapper line and the final return); the test runs that code at the top level to reach its functions.
-const unwrap = src => src.replace(/^(?:\(globalThis\.BTViews|const BTConsole\w+ = )[^\n]*\n/m, "").replace(/\nreturn \{[^\n]*\n\}\)\(\);\s*$/, "\n").replace(/^const \{[^\n]*\} = BTConsole\w+;\n/gm, "");
+// A Windows checkout has CRLF endings, so every line break these patterns match is written \r?\n.
+const unwrap = src => src.replace(/^(?:\(globalThis\.BTViews|const BTConsole\w+ = )[^\r\n]*\r?\n/m, "").replace(/\r?\nreturn \{[^\r\n]*\r?\n\}\)\(\);\s*$/, "\n").replace(/^const \{[^\r\n]*\} = BTConsole\w+;\r?\n/gm, "");
 const page = () => ["topbar.js", "lock.js", "console-kit.js", "console-panes.js", "app.js"].map(f => { const src = fs.readFileSync(path.join(__dirname, "../web/" + f), "utf8"); return /^(?:console-|app)/.test(f) ? unwrap(src) : src; }).join("\n");
 // app.js resolves UI strings through BTI18N; give the vm the English dictionary.
 {

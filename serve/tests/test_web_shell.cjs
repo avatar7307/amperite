@@ -116,6 +116,26 @@ for (const [url, shown, hidden] of [["/", "console", "requests"], ["/api-monitor
   assert.equal(seen.length, 3);
 }
 
+// the tab title carries the engine's version live: it appears when the engine reports one, drops when the server goes
+// quiet, and the Requests view keeps its own title while a version arrives in the background
+{
+  const t = boot("/");
+  t.ctx.onState({ engine: { version: "0.2.1" } });
+  assert.equal(t.doc.title, "Basalt v0.2.1");
+  t.ctx.onState({ engine: { version: "v1.0.0" } });
+  assert.equal(t.doc.title, "Basalt v1.0.0");               // a version that already carries its v
+  t.click("requests");
+  assert.equal(t.doc.title, "Basalt requests");
+  t.ctx.onState({ engine: { version: "2.0.0" } });
+  assert.equal(t.doc.title, "Basalt requests");
+  t.click("console");
+  assert.equal(t.doc.title, "Basalt v2.0.0");
+  t.ctx.onState(null);
+  assert.equal(t.doc.title, "Basalt");
+  t.ctx.onLang("en");
+  assert.equal(t.doc.title, "Basalt");
+}
+
 // both real views register with the calls the shell makes
 for (const [file, name] of [["app.js", "console"], ["monitor.js", "requests"]]) {
   const src = web(file);

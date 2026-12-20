@@ -6,7 +6,11 @@
    when it is hidden: its polling, streams, timers and key handlers live between the two. The one state stream belongs to the shell;
    it hands each state to the view on screen. */
 const BTShell = (function () {
-  const VIEWS = { console: { path: "./", title: () => "Basalt v0.2.1" }, requests: { path: "api-monitor", title: () => BTI18N.t("static.monitor.basaltRequests") } };
+  // the tab title carries the running engine's version the way the wordmark does: it shows when the engine reports one and
+  // drops back to the plain name when the server goes quiet, so an upgrade shows here without an edit
+  let ver = "";
+  const consoleTitle = () => "Basalt" + (ver ? (/^v/.test(ver) ? ` ${ver}` : ` v${ver}`) : "");
+  const VIEWS = { console: { path: "./", title: consoleTitle }, requests: { path: "api-monitor", title: () => BTI18N.t("static.monitor.basaltRequests") } };
   const parts = name => [document.getElementById("view-" + name), document.getElementById("foot-" + name)];
   let current = null, connect = null;
 
@@ -46,6 +50,8 @@ const BTShell = (function () {
     BTBar.init(document.getElementById("top"), viewOf(location.pathname));
     BTLock.init(() => { connect(); if (BTViews[current].unlocked) BTViews[current].unlocked(); });
     connect = BTBar.follow(data => {
+      const ev = (data && data.engine && data.engine.version) || "";
+      if (ev !== ver) { ver = ev; if (current === "console") document.title = consoleTitle(); }
       const v = BTViews[current];
       if (v && v.state) v.state(data);
       if (typeof BTChat !== "undefined" && BTChat) BTChat.sync();     // the drawer names the model it sends to

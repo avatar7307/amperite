@@ -75,6 +75,7 @@ td, th, .v, .num { font-family: var(--font-mono); font-variant-numeric: tabular-
 .top .dd > .t:disabled { cursor: default; }
 .top .dd > .t:disabled:hover { background: none; }
 .top .mn { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.top .mn .engd { color: var(--fg-2); }   /* the engine detail after the model name: build, commit, kv, ctx */
 .top .mn.off { color: var(--fg-3); }
 .top .stx { flex: none; margin-left: -5px; font: 400 13px/1 var(--font-sans); color: var(--fg-3); }
 .top .t > .stx:first-child { margin-left: 0; }
