@@ -12,6 +12,8 @@ pattern='\bstderr\b|std::cerr|std::clog|\bperror\('
 
 declare -A allowed
 while read -r count path; do
+  count="${count%$'\r'}"
+  path="${path%$'\r'}"
   [[ -z "${count}" || "${count}" == \#* ]] && continue
   path="${path%$'\r'}"   # a CRLF checkout: the line ending is not part of the path
   allowed["${path}"]="${count}"

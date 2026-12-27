@@ -16,6 +16,7 @@
 #include "basalt/platform/file.hpp"
 #include "basalt/platform/system.hpp"
 #include "context.hpp"
+#include "basalt/models/qwen4exp/decode/dflash2_vocab.hpp"
 #include "basalt/models/qwen4exp/decode/native_dense.hpp"
 #include "dense_i8.hpp"
 #include "../../../program/generate/run.hpp"
@@ -45,15 +46,28 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
         // a dense model (no qwen4exp.expert_count) has no experts section; the pack's metadata says which it is
         {
             basalt::core::ModelGeometry gm;
+            int64_t n_vocab = 0;   // the vocabulary: the embedding's rows
             try {
                 const basalt::GgufFile pack_meta(o.native_shards.front());
                 if (const std::string refused = geometry_from_meta(pack_meta, gm); !refused.empty())
                     return fatal_start_error(o.model + ": " + refused);
+                const basalt::TensorInfo* embd = pack_meta.find("token_embd.weight");
+                if (embd != nullptr && embd->shape.size() == 2) n_vocab = (int64_t) embd->shape[1];
             } catch (const std::exception& e) {
                 return fatal_start_error(o.model + ": " + e.what());
             }
             dense_pack = gm.dense();
             a3b_pack = shape_of(gm) == kA3bShape;
+            // --draft-vocab FILE: read and checked once, whether or not a drafter runs; the drafters read these bytes
+            // where they would read the pack's mtp/draft_vocab section
+            if (!o.draft_vocab.empty()) {
+                std::string verr = n_vocab > 0 ? "" : "the pack has no token_embd.weight to size the vocabulary";
+                if (verr.empty() && !basalt::core::draft_list_read(o.draft_vocab, n_vocab, srcs.mtp_draft_vocab, verr))
+                    verr = verr.empty() ? "cannot be read" : verr;
+                if (!verr.empty()) return fatal_start_error("--draft-vocab " + o.draft_vocab + ": " + verr);
+                basalt::log::info("basalt generate", "draft vocabulary: %llu tokens from %s",
+                                  (unsigned long long) (srcs.mtp_draft_vocab.size() / 4), o.draft_vocab.c_str());
+            }
             if (dense_pack) {   // nothing of the expert machinery exists: its options mean nothing
                 o.expert_cache = 0;
                 o.no_pool = true;
@@ -386,6 +400,12 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
                               basalt::ggml_type_name((uint32_t) f.d_type));
                 return fatal_start_error(msg);
             }
+            if ((o.peer_device >= 1 || split_mode) && f.gu_type == 50) {   // peer or split
+                char msg[224];
+                std::snprintf(msg, sizeof msg, "layer %lld's experts are Q4_U (type 50): they run on one GPU only "
+                                               "(not with peer or split)", (long long) l);
+                return fatal_start_error(msg);
+            }
             if (split_mode && f.gu_type == 46) {   // peer mode covers decode; layer split still requires one GPU
                 char msg[224];
                 std::snprintf(msg, sizeof msg, "layer %lld's experts are MXFP8: layer split runs on one GPU only "
@@ -426,6 +446,7 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
                          mx8 ? (tail ? "device-planned tail + tensor-core tiles" : "tensor-core tiles")
                              : tail ? "device-planned tail + grouped kernels" : "grouped kernels",
                          mx8 ? "MXFP8 tensor cores"
+                         : f.gu_type == 50 && f.up_type == 50 && f.d_type == 50 ? "Q4_U prompt MMA"
                          : f.ms_k ? "MMQ on Q8_0 copies"
                          : basalt::prefill::mmq::fits(f.gu_type, 2 * f.n_ff) && basalt::prefill::mmq::fits(f.up_type, 2 * f.n_ff) &&
                                  basalt::prefill::mmq::fits(f.d_type, f.n_embd)

@@ -18,7 +18,6 @@ __pycache__/
 /.ccache/
 /data/profiles/qwen4exp-dq6k.prof
 .DS_Store
-
 # local downloads, notes and reports (kept, not public)
 /checkpoints/
 /datasets/
@@ -28,3 +27,7 @@ __pycache__/
 /research_notes/
 /rust-tests/target/
 /runs/
+tools/convert/libfp4q_cuda.so
+tools/convert/fp4q_cuda.dll
+tools/convert/fp4q_cuda.exp
+tools/convert/fp4q_cuda.lib

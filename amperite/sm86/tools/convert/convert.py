@@ -19,6 +19,8 @@
     python3 tools/convert/convert.py --checkpoint QWEN35_DIR --out MODEL.basalt [--drafter DFLASH2_DIR] [--head nvfp4] [--name NAME] [--workers N] [--force]
     python3 tools/convert/convert.py --checkpoint INKLING2_DIR --out MODEL.basalt [--dflash2 DFLASH2_DIR] [--trunk bf16] [--name NAME] [--workers N] [--force]
     python3 tools/convert/convert.py --checkpoint ERNIE55_DIR --out MODEL.basalt [--name NAME] [--workers N] [--force]
+    python3 tools/convert/convert.py --checkpoint MISTRAL5_DIR --out MODEL.basalt [--no-vision] [--name NAME] [--workers N] [--force]
+    python3 tools/convert/convert.py --checkpoint MUSE_GLIMMER_DIR --out MODEL.basalt [--drafter ASSISTANT_DIR] [--name NAME] [--workers N] [--force]
     python3 tools/convert/convert.py --sections-from BASE.basalt --exl3 DIR --out MODEL.basalt [--dense-q8-0] [--ngram-from-base] \\
         [--name NAME] [--workers N] [--force]
     python3 tools/convert/convert.py --exl3 DIR --as-stored --out MODEL.basalt [--name NAME] [--workers N] [--force]
@@ -36,7 +38,7 @@ Inputs
   --nvfp4            hy4flash: the release pack from the BF16 GGUF (tools/convert/hy4flash_bf16.py): routed experts rounded
                      to NVFP4, projections to Q8_0 (--dense-q6k: Q6_K where rows are whole blocks), the Engram table to
                      E4M3; needs --hf-dir (its tokenizer files must equal the GGUF's); --dfly FILE adds the drafter
-  --verify PACK      read PACK back against its source --gguf: every section's SHA-256, and every source tensor's
+  --verify PACK      read PACK back against its source --gguf (a mistral5 or museglimmer pack: its release, --checkpoint DIR): every section's SHA-256, and every source tensor's
                      bytes (type, shape and SHA-256) at the place the pack's index and layout name; writes nothing.
                      A pack made with --nvfp4 is checked by repeating its roundings
   --dspark FILE|DIR  deepseek41 only: the drafter GGUF or the matching release directory with its mtp.* shards
@@ -211,6 +213,7 @@ from convert_job import (DryWriter, Job, MTP_LAYER_SECTIONS, die, fingerprint, m
                          mtp_lost_note, source_record)
 from convert_splice import (add_dense_i8, add_dspark, check_dspark, dspark_record, splice_dense_i8,  # noqa: E402
                             splice_experts_mxfp8, splice_head_i8, splice_mtp, splice_one_copy, splice_ple)
+sys.path.insert(0, str(HERE))   # base modules insert tools/convert at 0; keep the twins ahead for this import
 from convert_sources import from_checkpoint, from_exl3, requant_dense  # noqa: E402
 from convert_sources import exl3_meta  # noqa: E402,F401
 
@@ -332,17 +335,17 @@ def convert(a) -> None:
         print("reading the source GGUFs ...", flush=True)
         model = S.SourceModel(paths, frozenset(arch.own_sections) if base is not None else frozenset(),
                               size_of=lambda name, t: arch.own_section_bytes(name, t))
-        arch.split_source(model, {k: v for g in model.files for k, v in g.metadata.items()})
         dropped = arch.dropped_layers(model.files[0].metadata)
         # the next-n block becomes the drafter (mtp/*) unless --mtp-source gives one
         next_n = S.MtpGguf(model, dropped[0], a.compat_bf16) if len(dropped) == 1 and not a.mtp_source and base is None else None
+        arch.split_source(model, {k: v for g in model.files for k, v in g.metadata.items()})
         for layer in dropped:
             print(f"note: layer {layer} (the GGUF's MTP block) is left out of the main layers"
                   f"{'; it is the drafter' if next_n else ''}", flush=True)
             for n in [n for n in model.where if n.startswith(f"blk.{layer}.")]:
                 del model.where[n]
         kv, tensors = source_tensors(model, arch.own_sections)
-        if dropped:   # the pack's metadata counts the layers it holds
+        if dropped and kv.get(f"{kv['general.architecture']}.nextn_predict_layers", 0):
             an = kv["general.architecture"]
             kv[f"{an}.block_count"] = int(kv[f"{an}.block_count"]) - len(dropped)
             kv[f"{an}.nextn_predict_layers"] = 0
@@ -388,7 +391,8 @@ def convert(a) -> None:
         if fn is None:
             print("note: pack_vision.py (vision_sections) not found; only vision/mmproj is written")
         else:
-            vision_extra = list(fn(str(mmproj), [str(p) for p in model.paths]))
+            vision_extra = list(fn(str(mmproj), [str(p) for p in model.paths],
+                                   fix_types=getattr(arch, "vision_projector_types", False)))
 
     if out.parent and not out.parent.exists():
         die(f"{out.parent} does not exist")
@@ -502,9 +506,10 @@ def convert(a) -> None:
                 job.hc8()
             written = {e[0] for e in w.entries}
             if vision and base is None:
-                job.file("vision/mmproj", mmproj)
+                if not any(e[0] == "vision/mmproj" for e in vision_extra):
+                    job.file("vision/mmproj", mmproj)
                 for name, data, src, off, size in vision_extra:
-                    if name in written or name == "vision/mmproj":
+                    if name in written:
                         print(f"note: vision section {name} already written, skipped")
                         continue
                     if data is not None:
@@ -751,6 +756,12 @@ def main():
                     help="the layers (e.g. 0,5,10-12) whose routed experts are MXFP8, rounded once from BF16: with a gemma4 "
                          "--checkpoint (the others NVFP4), or with --splice PACK, a qwen4exp BF16 --checkpoint DIR and --out "
                          "(the others keep PACK's experts)")
+    ap.add_argument("--experts-q4u", metavar="LAYERS",
+                    help="the layers (e.g. 0-39) whose routed experts are Q4_U (type 50, 133 B / 256 weights), rounded once "
+                         "from a Qwen4 BF16 checkpoint; names every layer")
+    ap.add_argument("--drafter-q4u", action="store_true",
+                    help="with --drafter on a qwen4exp --checkpoint or --into pack: the DFlash 2 drafter's projections as "
+                         "Q4_U (type 50) instead of NVFP4/Q8_0 where their shapes fit")
     ap.add_argument("--nvfp4", action="store_true",
                     help="hy4flash: from the BF16 GGUF, the routed experts as NVFP4, projections Q8_0, the Engram table E4M3 (needs --hf-dir)")
     ap.add_argument("--dense-q6k", action="store_true", help="with --nvfp4: the attention, shared-expert and dense FFN projections as Q6_K")
@@ -885,7 +896,7 @@ def main():
     if a.ngram_from_base and not a.exl3:
         ap.error("--ngram-from-base needs --exl3")
     if a.exl3 and (a.verify or a.dspark or a.dfly or a.dmtp or a.into or a.undo_dir or a.roll_back or a.requant_dense_q6k
-                   or a.experts_mxfp8 or a.mlp_nvfp4 or a.dense_q6k):
+                   or a.experts_mxfp8 or a.experts_q4u or a.mlp_nvfp4 or a.dense_q6k):
         ap.error("--exl3 takes --sections-from, --out, --dense-q8-0, --chat-template, --ngram-from-base, --name, "
                          "--workers and --force, and no other operation")
     if a.chat_template and not a.exl3:
@@ -894,6 +905,12 @@ def main():
         ap.error("--mlp-nvfp4 goes with a gemma4 --checkpoint")
     if a.experts_mxfp8 and (not a.checkpoint or a.sections_from):
         ap.error("--experts-mxfp8 goes with a --checkpoint (gemma4 or Qwen4 MoE) and no --sections-from, or with --splice and a qwen4exp --checkpoint")
+    if a.experts_q4u and (not a.checkpoint or a.sections_from or a.splice):
+        ap.error("--experts-q4u goes with a Qwen4 MoE --checkpoint, --drafter, --out and no --sections-from")
+    if a.experts_q4u and a.experts_mxfp8:
+        ap.error("--experts-q4u and --experts-mxfp8 are alternatives")
+    if a.drafter_q4u and not a.drafter:
+        ap.error("--drafter-q4u goes with --drafter")
     a.trunk_bf16 = (a.trunk == "bf16")
     if a.dry_run and (
         a.mtp or a.splice or a.into or a.roll_back or a.undo_dir or a.verify
@@ -965,6 +982,20 @@ def main():
         ap.error("--dfly takes --into and --undo-dir, or --nvfp4")
     if a.dense_q6k and not a.nvfp4:
         ap.error("--dense-q6k needs --nvfp4")
+    if a.verify and a.checkpoint and not a.gguf:   # a pack built from Mistral's or Meta's release: repeat its conversion
+        glimmer = checkpoint_model_type(Path(a.checkpoint)) == "muse_glimmer"
+        if a.out or a.sections_from or a.dspark or a.dflash2 or (a.drafter and not glimmer):
+            ap.error("--verify with --checkpoint takes nothing else but --workers (and --drafter for a Muse Glimmer pack)")
+        try:
+            if glimmer:
+                import verify_museglimmer
+                ok = verify_museglimmer.verify(a.verify, a.checkpoint, a.drafter)
+            else:
+                import verify_mistral5
+                ok = verify_mistral5.verify(a.verify, a.checkpoint, a.workers)
+        except S.ConvertError as e:
+            die(str(e))
+        sys.exit(0 if ok else 1)
     if a.verify:
         if not a.gguf or a.out or a.sections_from or a.checkpoint or a.dspark or a.dflash2:
             ap.error("--verify takes --gguf and nothing else")
@@ -986,7 +1017,8 @@ def main():
     if a.as_stored:
         if not a.exl3 or a.sections_from or a.checkpoint or a.gguf or a.mmproj or a.mtp_source or a.mtp_dense \
                 or a.draft_vocab or a.compat_bf16 or a.no_vision or a.drafter or a.head or a.dry_run or a.dflash2 \
-                or a.nvfp4 or a.hf_dir or a.dense_q8_0 or a.chat_template or a.ngram_from_base or a.ple_q or a.dense_i8:
+                or a.nvfp4 or a.hf_dir or a.dense_q8_0 or a.chat_template or a.ngram_from_base or a.ple_q or a.dense_i8 \
+                or a.experts_mxfp8 or a.experts_q4u or a.drafter_q4u:
             ap.error("--as-stored takes --exl3, --out, --name, --workers and --force")
         if not Path(a.exl3).is_dir():
             ap.error(f"missing input: {a.exl3}")
@@ -1006,7 +1038,7 @@ def main():
         return
     if a.checkpoint and Path(a.checkpoint).is_dir() and checkpoint_model_type(Path(a.checkpoint)) == "deepseek_v41":
         if a.gguf or a.mmproj or a.mtp_source or a.mtp_dense or a.draft_vocab or a.dense_q8_0 or a.dry_run or a.drafter \
-                or a.dflash2 or a.head or a.trunk or a.experts_mxfp8 or a.mlp_nvfp4 or a.head_i8 or a.dense_i8 \
+                or a.dflash2 or a.head or a.trunk or a.experts_mxfp8 or a.experts_q4u or a.mlp_nvfp4 or a.head_i8 or a.dense_i8 \
                 or a.ple_q or a.expert_stats or a.compat_bf16 or a.no_vision or a.sections_from:
             ap.error("a DeepSeek-V4.1 --checkpoint takes only --out, --name, --stream-shards, --workers and --force")
         import checkpoint_deepseek41 as D
@@ -1052,6 +1084,8 @@ def main():
             ap.error(f"missing input: {a.checkpoint}")
         if a.experts_mxfp8 and not qwen4 and checkpoint_model_type(Path(a.checkpoint)) != "gemma4":
             ap.error("--experts-mxfp8 goes with a gemma4 or Qwen4 MoE checkpoint")
+        if a.experts_q4u and not qwen4:
+            ap.error("--experts-q4u goes with a Qwen4 MoE checkpoint")
         if a.mlp_nvfp4 and checkpoint_model_type(Path(a.checkpoint)) not in ("gemma4", "gemma4_unified"):
             ap.error("--mlp-nvfp4 goes with a gemma4 --checkpoint")
         if checkpoint_model_type(Path(a.checkpoint)) in ("gemma4", "gemma4_unified"):
@@ -1059,6 +1093,12 @@ def main():
                 ap.error("--head goes with a qwen35 checkpoint")
             import checkpoint_gemma4 as G
             G.build(a, Job, fingerprint, die)
+            return
+        if checkpoint_model_type(Path(a.checkpoint)) == "muse_glimmer":
+            if a.head or a.dflash2:
+                ap.error("a Muse Glimmer --checkpoint takes only --out, --drafter, --name, --workers and --force")
+            import checkpoint_museglimmer as MG
+            MG.build(a, Job, fingerprint, die)
             return
         if checkpoint_model_type(Path(a.checkpoint)) == "inkling2_loop":
             if a.drafter or a.head:
@@ -1070,6 +1110,12 @@ def main():
             ap.error("--dflash2 goes with an inkling2 checkpoint; use --drafter for qwen35")
         if a.trunk:
             ap.error("--trunk goes with an inkling2 checkpoint")
+        if (Path(a.checkpoint) / "params.json").is_file() and (Path(a.checkpoint) / "tekken.json").is_file():
+            if a.drafter or a.head:
+                ap.error("--drafter and --head go with a qwen35 checkpoint")
+            import checkpoint_mistral5 as M5
+            M5.build(a, Job, fingerprint, die)
+            return
         if checkpoint_model_type(Path(a.checkpoint)) == "ernie5_5_moe":
             if a.drafter or a.head:
                 ap.error("--drafter and --head go with a qwen35 checkpoint")

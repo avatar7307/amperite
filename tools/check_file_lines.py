@@ -19,9 +19,9 @@ LIMIT = 1000
 
 SOURCE = frozenset({".c", ".h", ".cpp", ".hpp", ".cu", ".cuh", ".inc", ".in", ".py", ".js", ".cjs", ".css", ".html",
                     ".sh", ".cmake", ".yml", ".toml", ".jinja", ".manifest", ".rs"})
-SOURCE_NAMES = frozenset({"CMakeLists.txt", "Dockerfile"})
+SOURCE_NAMES = frozenset({"CMakeLists.txt", "Dockerfile", "pytest.ini"})
 DATA = frozenset({".json", ".md", ".txt", ".ids", ".prof", ".tsv", ".csv", ".allow", ".lock",  # documents, fixtures, lists
-                  ".svg", ".png", ".webp", ".gif", ".woff2", ".mp4"})                  # images, fonts, video
+                  ".svg", ".png", ".ico", ".webp", ".gif", ".woff2", ".mp4", ".webm"})  # images, fonts, video
 DATA_NAMES = frozenset({"LICENSE", "THIRD_PARTY_LICENSES", ".gitignore", ".gitattributes", ".dockerignore"})
 
 # Third-party code kept as its upstream wrote it. A path ending in "/" is a directory.
@@ -47,6 +47,9 @@ FORK_EXEMPT = frozenset({
     "amperite/sm86/program/tokenizer/bpe.cpp",
     "amperite/sm86/tools/convert/convert.py",
     "amperite/sm86/tools/convert/model_sections.py",
+    "amperite/sm86/models/mistral5/engine.cpp",
+    "amperite/sm86/models/museglimmer/kernels/attn_prompt.cu",
+    "include/basalt/core/conversation_cache.hpp",
     "src/kernels/cpu/pool.cpp",
     "src/models/gigachat4/engine.cpp",
     "src/models/gigachat4/kernels/decode.cu",
@@ -54,6 +57,7 @@ FORK_EXEMPT = frozenset({
     "src/models/qwen4exp/kernels/hc_fused.cu",
     "tests/kernels/mmvq_multi_parity.cpp",
     "tests/models/qwen4exp/kernels/hc_fused_parity.cpp",
+    "tests/models/qwen4exp/kernels/dec_moe_parity_window.cpp",
     "tools/convert/ms_flashnext_convert.py",
     "tools/convert/test_convert.py",
 })

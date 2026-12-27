@@ -30,6 +30,10 @@ This build (sm_86) refuses a pack with a `dense_i8` or `hc_fp8` section: their p
 need bulk tensor copies (sm_90+). On Ampere, stop after step 2, or run step 4 with `--head-i8` and `--drafter` only, on
 `BASE.basalt`, and skip steps 3 and 5.
 
+To omit the checkpoint’s embedded MTP drafter, add `--no-checkpoint-mtp` to the standalone conversion in step 2.
+The pack’s `meta.sources` omits a separate draft-only file such as `draft.safetensors` and keeps any model shard
+that also supplies target weights.
+
 Without `--expert-stats` the experts are rounded without calibration data (per 16 values the UE4M3 scale of least squared error);
 `--expert-device cpu` (the default) runs the same rule on the CPU workers, much slower with error feedback. The pack records the
 rule in `meta.checkpoint.experts.repack`.
@@ -76,6 +80,21 @@ python3 tools/convert/convert.py --checkpoint Qwen4-35B-A3B --experts-mxfp8 0-39
 A checkpoint revision that changes only the MTP weights is built from a directory that links the base shards and holds the new
 ones. The pack runs on one GPU or across peer GPUs (`--gpu-mode peer`); its experts are 33.2 GB, and what fits on peer GPUs or in RAM stays off the SSD while uncached experts stream over PCIe.
 
+## The Q4_U pack
+
+From the BF16 checkpoint and the DFlash 2 drafter, one command builds a pack whose routed experts and DFlash 2
+projections are Q4_U (type 50):
+
+```sh
+python3 amperite/sm86/tools/convert/convert.py --checkpoint Qwen4-35B-A3B --experts-q4u 0-39 \
+    --drafter Qwen4-35B-A3B-Dflash2 --drafter-q4u --out Qwen4-35B-A3B-Q4U.basalt
+```
+
+Each Q4_U matrix stores 133 bytes per 256 weights in the 16-row `mma.m16n8k64` fragment layout: a 4-bit affine code
+with fp16 scale and minimum per 256-value block, rounded once from BF16. DFlash 2 projections whose dimensions are not
+a multiple of 16 rows and 256 columns stay Q8_0 or BF16. The experts layout records gate, up and down as type 50 for
+every layer; the dense projections, n-gram table, head, vision tower and MTP drafter are the converter's usual forms.
+
 ## Sections
 
 - `experts`, `experts.layout`: 256 routed experts per layer, NVFP4 blobs ending in an FP32 tail `{s_gate, s_up, s_down, 0}`. The
@@ -90,8 +109,9 @@ ones. The pack runs on one GPU or across peer GPUs (`--gpu-mode peer`); its expe
   only copy.
 - `dense`, `dense.index`: the small tensors the decode path reads from one pool (routers, convolutions and norms), their only copy.
 - `mtp/dense`, `mtp/experts`, `mtp/draft_vocab`: the model's MTP layer (Q8_0 and BF16 dense, Q2_0 experts) and its draft vocabulary.
-- `dflash2`: RadixArk's drafter, its fc, attention and MLP projections Q8_0, the convolutions' kernel projections and the
-  candidate selector BF16.
+- `dflash2`: RadixArk's drafter, its fc, attention and MLP projections NVFP4_PLANES where their dimensions fit (rows a
+  multiple of 128, K of 64; a layer's q, k and v, and its gate and up, only together), else Q8_0; the convolutions'
+  kernel projections and the candidate selector BF16.
 - `vision/mmproj`, `vision/text_vocab`, `tokenizer/*`, `meta`: the vision tower, the tokenizer and chat protocol, the checkpoint's
   geometry and the Apache License 2.0.
 

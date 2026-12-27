@@ -33,6 +33,9 @@ if(TARGET tokenizer)
   add_executable(tokenizer_seg_lru_test ${_amp_tests}/program/tokenizer_seg_lru_test.cpp)
   target_link_libraries(tokenizer_seg_lru_test PRIVATE tokenizer)
   basalt_cpu_test(NAME tokenizer_seg_lru_test COMMAND tokenizer_seg_lru_test)
+  add_executable(pretok_tekken_test ${_amp_tests}/program/pretok_tekken_test.cpp)
+  target_link_libraries(pretok_tekken_test PRIVATE tokenizer)
+  basalt_cpu_test(NAME pretok_tekken_test COMMAND pretok_tekken_test)
 endif()
 
 # A1: shadow-view suffix drafter (JSON/diff) + BurstEdit predicted-output AIMD cursor
@@ -100,3 +103,29 @@ target_include_directories(fitq_parity PRIVATE ${AMPERITE_ROOT}/sm86/include ${_
 target_link_libraries(fitq_parity PRIVATE kernels kernels_cpu ${_gpu_runtime_target})
 basalt_gpu_test(NAME fitq_parity COMMAND fitq_parity)
 set_tests_properties(fitq_parity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
+
+# Q4_U (type 50) uniform-INT4 mma.m16n8k64.s4/u4 GEMM + embed + i8 unpack parity & microbench
+add_executable(q4u_parity ${_amp_tests}/kernels/q4u_parity.cpp)
+target_include_directories(q4u_parity PRIVATE ${AMPERITE_ROOT}/sm86/include ${_gpu_include_directories})
+target_link_libraries(q4u_parity PRIVATE window_gemm ${_gpu_runtime_target})
+basalt_gpu_test(NAME q4u_parity COMMAND q4u_parity)
+set_tests_properties(q4u_parity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
+
+# Q4_U (type 50) routed experts: grouped GPU kernel, CPU rows and prompt dequant parity + decode microbench
+add_executable(q4u_expert_parity ${_amp_tests}/kernels/q4u_expert_parity.cpp)
+target_include_directories(q4u_expert_parity PRIVATE ${AMPERITE_ROOT}/sm86/include ${_gpu_include_directories})
+target_link_libraries(q4u_expert_parity PRIVATE kernels kernels_cpu ${_gpu_runtime_target})
+basalt_gpu_test(NAME q4u_expert_parity COMMAND q4u_expert_parity)
+set_tests_properties(q4u_expert_parity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 240)
+
+if(TARGET museglimmer_kernels)
+  # Muse Glimmer Q4_U prompt products: quantize + m16n8k64 s4 GEMM against a double reference, plus microbench
+  add_executable(museglimmer_q4u_prompt_parity ${_amp_tests}/models/museglimmer/q4u_prompt_parity.cpp)
+  target_include_directories(museglimmer_q4u_prompt_parity PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${_gpu_include_directories})
+  target_link_libraries(museglimmer_q4u_prompt_parity PRIVATE museglimmer_kernels ${_gpu_runtime_target})
+  basalt_gpu_test(NAME museglimmer_q4u_prompt_parity COMMAND museglimmer_q4u_prompt_parity)
+  set_tests_properties(museglimmer_q4u_prompt_parity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
+endif()
+
+# Mistral 5 Nano: kernels, parity test, block plan
+include(${AMPERITE_ROOT}/mistral5.cmake)
